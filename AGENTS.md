@@ -35,6 +35,7 @@
 │   ├── Settings.md             # 插件配置持久化（settings）读写指南
 │   ├── 参考.md                  # 官方文档与生态链接
 │   ├── ctx-menu/               # 需求-右键优化 / 调研-右键插件 / 设计-右键优化
+│   ├── context-optimize/       # 上下文优化：生态调研 / 官方机制 / 设计 / v0.2 落地记录
 │   └── codex-import/           # Codex 会话导入系列调研（尚未实现）
 ├── package.json                # 仓库元信息（private，勿发布）
 └── dsh-*/                      # 每个插件包，目录即包结构

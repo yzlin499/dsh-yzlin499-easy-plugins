@@ -43,7 +43,11 @@ dsh plugin --profile web add "github:yzlin499/dsh-yzlin499-easy-plugins#path:/ds
 dsh plugin --profile web add "github:yzlin499/dsh-yzlin499-easy-plugins#path:/dsh-recent-tps"
 dsh plugin --profile web add "github:yzlin499/dsh-yzlin499-easy-plugins#path:/dsh-ark-quota-guard"
 dsh plugin --profile web add "github:yzlin499/dsh-yzlin499-easy-plugins#path:/dsh-trajectory-edit"
+dsh plugin --profile web add "github:yzlin499/dsh-yzlin499-easy-plugins#path:/dsh-context-optimize"
 ```
+
+> `dsh-context-optimize` 会新增一个「上下文优化」模式，它的 preset 清单照抄官方 `standard`，
+> 因此需要 **DSH 0.2.2 及以上**；装好后在会话的模式选择器里切过去才生效（标准模式看不到它的工具）。
 
 1. 按需执行上面对应的一行（`dsh-xxx` 换成表格里的插件目录名，`web` 换成你的 profile 名）。
 2. **重启 DSH Web**，插件自动加载，重启不丢。
@@ -85,6 +89,7 @@ dsh-yzlin499-easy-plugins/
 │   ├── Settings.md             # 插件设置持久化（settings）读写指南
 │   ├── 参考.md                  # 官方文档与生态链接
 │   ├── ctx-menu/               # dsh-ctx-menu 的需求 / 调研 / 设计
+│   ├── context-optimize/       # dsh-context-optimize 的生态调研 / 设计 / 落地记录
 │   └── codex-import/           # Codex 会话导入调研
 └── dsh-*/                      # 每个插件包（bundle），目录即包
     ├── package.json            # 含 dsh.bundle.patch 声明
