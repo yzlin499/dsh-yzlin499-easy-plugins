@@ -205,6 +205,7 @@ export async function apply(ctx, config = {}) {
     const { registerTools } = await import('./tools.js')
     await registerTools(ctx)
   } catch (error) {
+    ;(globalThis.__dcoToolsStages ??= []).push('register-threw:' + String(error?.message ?? error))
     ctx.logger?.warn?.(`[context-optimize] 工具注册失败（不影响折叠）：${String(error?.message ?? error)}`)
   }
 }

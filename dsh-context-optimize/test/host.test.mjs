@@ -18,6 +18,12 @@ function makeCtx() {
       return () => {}
     },
     effect(fn) { return fn() },
+    inject(services, callback) {
+      const scope = { ...ctx, effect: (fn) => fn() }
+      for (const name of services) scope[name] = ctx.get(name)
+      callback(scope)
+      return () => {}
+    },
     logger: { warn() {}, info() {} },
     get(name) {
       if (name !== 'webServer') return undefined
@@ -98,6 +104,13 @@ test('未知路径 404；webServer 缺失时安静降级', () => {
   ctx._route.handler({ url: '/context-optimize/nope', method: 'GET' }, res)
   assert.equal(res.statusCode, 404)
 
-  const bare = { on() { return () => {} }, effect(fn) { return fn() }, logger: { warn() {} }, get: () => undefined }
+  const bare = {
+    on() { return () => {} },
+    effect(fn) { return fn() },
+    logger: { warn() {} },
+    get: () => undefined,
+    // webServer 不可用时必须安静降级（不注册路由、不抛错）
+    inject(_services, callback) { callback({ effect: (fn) => fn(), webServer: undefined }); return () => {} },
+  }
   assert.doesNotThrow(() => apply(bare))
 })

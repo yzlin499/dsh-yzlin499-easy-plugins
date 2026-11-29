@@ -93,50 +93,54 @@ export function apply(ctx) {
     history.set(sessionId, entries.slice(-MAX_ENTRIES))
   })
 
-  const webServer = ctx.get?.('webServer')
-  if (!webServer || typeof webServer.register !== 'function') {
-    ctx.logger?.warn?.('[context-optimize] webServer 不可用，上下文大纲页只能显示空状态')
-    return
-  }
+  // webServer 可能在 apply 时还没就绪：用 ctx.inject 等它出现，别拿一次 ctx.get 赌。
+  ctx.inject(['webServer'], (scope) => {
+    const webServer = scope.webServer
+    if (!webServer || typeof webServer.register !== 'function') {
+      ctx.logger?.warn?.('[context-optimize] webServer 不可用，上下文大纲接口未注册')
+      return
+    }
 
-  ctx.effect(() => webServer.register({
-    kind: 'prefix',
-    path: '/context-optimize',
-    handler: (req, res) => {
-      try {
-        const url = new URL(req.url ?? '/', 'http://localhost')
-        if (url.pathname !== ENDPOINT) {
-          res.statusCode = 404
-          res.end()
-          return
+    scope.effect(() => webServer.register({
+      kind: 'prefix',
+      path: '/context-optimize',
+      handler: (req, res) => {
+        try {
+          const url = new URL(req.url ?? '/', 'http://localhost')
+          if (url.pathname !== ENDPOINT) {
+            res.statusCode = 404
+            res.end()
+            return
+          }
+          const sessionId = url.searchParams.get('session') ?? ''
+          const entries = history.get(sessionId) ?? []
+          const resolved = presetOf(ctx, sessionId)
+          const body = {
+            sessionId,
+            folded: entries.length,
+            tokens: entries.reduce((sum, entry) => sum + entry.tokens, 0),
+            nodes: entries.reduce((sum, entry) => sum + entry.nodes, 0),
+            entries,
+            // 客户端拿它判断「这一页该不该显示大纲」：只有上下文优化模式才有意义。
+            preset: resolved.preset,
+            // 诊断：preset 是从服务拿的、还是从会话头文件兜底拿的。
+            presetSource: resolved.source,
+            // 诊断：本进程里三个工具注册过几次（0 = 注册没跑到）
+            toolsRegistered: globalThis.__dcoToolsRegistered ?? 0,
+            toolsStages: globalThis.__dcoToolsStages ?? [],
+            services: {
+              agents: typeof ctx.get?.('agents') === 'object',
+              agentPresets: typeof ctx.get?.('agentPresets') === 'object',
+            },
+          }
+          res.setHeader('content-type', 'application/json; charset=utf-8')
+          res.setHeader('cache-control', 'no-store')
+          res.end(JSON.stringify(body))
+        } catch (error) {
+          res.statusCode = 500
+          res.end(JSON.stringify({ error: String(error?.message ?? error) }))
         }
-        const sessionId = url.searchParams.get('session') ?? ''
-        const entries = history.get(sessionId) ?? []
-        const resolved = presetOf(ctx, sessionId)
-        const body = {
-          sessionId,
-          folded: entries.length,
-          tokens: entries.reduce((sum, entry) => sum + entry.tokens, 0),
-          nodes: entries.reduce((sum, entry) => sum + entry.nodes, 0),
-          entries,
-          // 客户端拿它判断「这一页该不该显示大纲」：只有上下文优化模式才有意义。
-          preset: resolved.preset,
-          // 诊断：preset 是从服务拿的、还是从会话头文件兜底拿的。
-          presetSource: resolved.source,
-          // 诊断：本进程里三个工具注册过几次（0 = 注册没跑到）
-          toolsRegistered: globalThis.__dcoToolsRegistered ?? 0,
-          services: {
-            agents: typeof ctx.get?.('agents') === 'object',
-            agentPresets: typeof ctx.get?.('agentPresets') === 'object',
-          },
-        }
-        res.setHeader('content-type', 'application/json; charset=utf-8')
-        res.setHeader('cache-control', 'no-store')
-        res.end(JSON.stringify(body))
-      } catch (error) {
-        res.statusCode = 500
-        res.end(JSON.stringify({ error: String(error?.message ?? error) }))
-      }
-    },
-  }))
+      },
+    }))
+  })
 }

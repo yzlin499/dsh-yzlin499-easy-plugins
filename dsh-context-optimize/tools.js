@@ -67,20 +67,36 @@ export async function apply(ctx) {
  * 多挂一行插件——那一行曾让整个 preset 组合失败，模式直接消失）。
  */
 export async function registerTools(ctx) {
-  // 必须用 ctx.get：本插件没有声明 inject，ctx.tools / ctx.llm 属性访问恒为 undefined，
-  // 之前那版就是这么静默什么都没注册的（三个工具在模式里看不见）。
-  const tools = ctx?.get?.('tools')
-  if (!tools || typeof tools.register !== 'function') {
-    ctx?.logger?.warn?.('[context-optimize] tools 服务不可见，三个工具未注册')
-    return
+  const stages = (globalThis.__dcoToolsStages ??= [])
+  stages.push('enter:' + typeof ctx?.inject + '/' + typeof ctx?.loader)
+  let llmMod
+  try {
+    llmMod = await ctx.loader.import('@deepseek-ai/dsh-llm')
+    stages.push('llm:' + typeof llmMod?.BlockAssembler)
+  } catch (error) {
+    stages.push('llm-error:' + String(error?.message ?? error))
+    throw error
   }
-  const llm = ctx?.get?.('llm')
-  const llmMod = await ctx.loader.import('@deepseek-ai/dsh-llm')
   const BlockAssembler = llmMod?.BlockAssembler
+
+  // 等 tools 服务就绪再注册：apply 时它可能还没注册好（又一类「取一次赌运气」的坑）。
+  stages.push('before-inject')
+  ctx.inject(['tools'], (scope) => {
+    stages.push('cb:register=' + typeof scope?.tools?.register + ',keys=' + Object.keys(scope?.tools ?? {}).slice(0, 12).join('|') + ',name=' + String(scope?.tools?.constructor?.name))
+    const tools = scope.tools
+    if (!tools || typeof tools.register !== 'function') {
+      ctx?.logger?.warn?.('[context-optimize] tools 服务不可见，三个工具未注册')
+      return
+    }
+    stages.push('guard-passed:effect=' + typeof scope.effect + '/' + typeof ctx.effect)
+    ctx.effect(() => {
+      const disposers = []
+      try {
+      const register = (definition) => { disposers.push(tools.register(definition)) }
 
   const render = (_args, value) => [{ type: 'text', text: value.message ?? JSON.stringify(value) }]
 
-  tools.register({
+      register({
     name: 'fold_context',
     description: '请求把本会话最早的一段历史折成一页卡片（下一步生效，会把省下的 token 让出来）。'
       + '只在连续做了很多工具调用、且上下文明显变长时用；刚折过一次就别再折。',
@@ -106,7 +122,7 @@ export async function registerTools(ctx) {
     },
   })
 
-  tools.register({
+      register({
     name: 'ask_folded',
     description: '向一段已折叠的历史提问，不用把它展开。返回结论、置信度与「还需要什么」。'
       + '先看卡片里的取回提示，拿到 span id 再问。',
@@ -128,7 +144,8 @@ export async function registerTools(ctx) {
           spanId: { type: 'string' },
           answer: { type: 'string' },
           confidence: { type: 'string' },
-          need: { type: ['string', 'null'] },
+          // 注意：harness 的 schema 校验不接受 type 数组（[T, null] 会直接拒绝注册）
+          need: { type: 'string', description: '还需要哪方面的信息；空字符串表示不需要' },
           message: { type: 'string' },
         },
       },
@@ -138,7 +155,7 @@ export async function registerTools(ctx) {
       const sessionId = sessionIdOf(ctx)
       const question = String(args?.question ?? '').trim()
       if (sessionId === '' || question.length === 0) {
-        return { ok: false, spanId: '', answer: '', confidence: 'low', need: null, message: '缺少会话或问题。' }
+        return { ok: false, spanId: '', answer: '', confidence: 'low', need: '', message: '缺少会话或问题。' }
       }
       const span = getSpan(sessionId, args?.spanId)
       if (span === undefined) {
@@ -148,7 +165,7 @@ export async function registerTools(ctx) {
           spanId: String(args?.spanId ?? ''),
           answer: '',
           confidence: 'low',
-          need: null,
+          need: '',
           message: known.length === 0
             ? '本会话还没有折叠过任何段落，没有可问的内容。'
             : `没有这段折叠。可用的 span id: ${known.join(', ')}`,
@@ -175,13 +192,15 @@ export async function registerTools(ctx) {
           spanId: span.id,
           answer: '',
           confidence: 'low',
-          need: null,
+          need: '',
           message: '没有可用的模型路由，无法回答；可以改用 expand_folded 直接看原文。',
         }
       }
 
       const assembler = new BlockAssembler()
       try {
+        // llm 服务在调用时再取（注册期拿不到也无所谓）
+        const llm = ctx.get?.('llm')
         for await (const chunk of llm.stream({
           provider,
           model,
@@ -196,7 +215,7 @@ export async function registerTools(ctx) {
           spanId: span.id,
           answer: '',
           confidence: 'low',
-          need: null,
+          need: '',
           message: `询问失败：${String(error?.message ?? error)}；可以改用 expand_folded 直接看原文。`,
         }
       }
@@ -207,7 +226,7 @@ export async function registerTools(ctx) {
         spanId: span.id,
         answer: parsed.answer,
         confidence: parsed.confidence,
-        need: parsed.need,
+        need: parsed.need ?? '',
         message: `关于 ${span.id}：${parsed.answer}`
           + (parsed.confidence === 'low' ? '（置信度低）' : '')
           + (parsed.need === null ? '' : `\n还需要：${parsed.need}`),
@@ -215,7 +234,7 @@ export async function registerTools(ctx) {
     },
   })
 
-  tools.register({
+      register({
     name: 'expand_folded',
     description: '把一段已折叠历史的原文取回来（按字取，可分段）。代价是原文会占窗口，'
       + '所以先用 ask_folded 问；问不出来再展。',
@@ -265,9 +284,17 @@ export async function registerTools(ctx) {
     },
   })
 
-  // 诊断计数走 globalThis：给已加载模块加新导出在热应用下不生效（见 Docs 落地记录）
-  globalThis.__dcoToolsRegistered = 3
-  ctx.logger?.info?.('[context-optimize] 工具已注册：fold_context / ask_folded / expand_folded')
+      // 诊断计数走 globalThis：给已加载模块加新导出在热应用下不生效（见 Docs 落地记录）
+      globalThis.__dcoToolsRegistered = 3
+      ctx.logger?.info?.('[context-optimize] 工具已注册：fold_context / ask_folded / expand_folded')
+      stages.push('registered')
+      return () => { for (const dispose of disposers) { try { dispose() } catch { /* 卸载时忽略 */ } } }
+      } catch (error) {
+        stages.push('register-error:' + String(error?.message ?? error))
+        return () => {}
+      }
+    })
+  })
 }
 
 export const __internals = { parseAnswer, recordSpan }

@@ -17,6 +17,7 @@ function makeCtx({ stream } = {}) {
   const tools = new Map()
   const ctx = {
     logger: { info() {}, warn() {} },
+    effect(fn) { return fn() },
     loader: {
       async import(name) {
         if (name !== '@deepseek-ai/dsh-llm') throw new Error(`unexpected ${name}`)
@@ -38,6 +39,11 @@ function makeCtx({ stream } = {}) {
   ctx._services.tools = ctx.tools
   ctx._services.llm = ctx.llm
   ctx.get = (name) => ctx._services[name]
+  ctx.inject = (services, callback) => {
+    const scope = { ...ctx, ...Object.fromEntries(services.map((name) => [name, ctx._services[name]])) }
+    scope.effect = (fn) => fn()
+    callback(scope)
+  }
   return ctx
 }
 
