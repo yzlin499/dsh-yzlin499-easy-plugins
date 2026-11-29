@@ -67,13 +67,20 @@ export async function apply(ctx) {
  * 多挂一行插件——那一行曾让整个 preset 组合失败，模式直接消失）。
  */
 export async function registerTools(ctx) {
-  if (!ctx || !ctx.tools || typeof ctx.tools.register !== 'function') return
+  // 必须用 ctx.get：本插件没有声明 inject，ctx.tools / ctx.llm 属性访问恒为 undefined，
+  // 之前那版就是这么静默什么都没注册的（三个工具在模式里看不见）。
+  const tools = ctx?.get?.('tools')
+  if (!tools || typeof tools.register !== 'function') {
+    ctx?.logger?.warn?.('[context-optimize] tools 服务不可见，三个工具未注册')
+    return
+  }
+  const llm = ctx?.get?.('llm')
   const llmMod = await ctx.loader.import('@deepseek-ai/dsh-llm')
   const BlockAssembler = llmMod?.BlockAssembler
 
   const render = (_args, value) => [{ type: 'text', text: value.message ?? JSON.stringify(value) }]
 
-  ctx.tools.register({
+  tools.register({
     name: 'fold_context',
     description: '请求把本会话最早的一段历史折成一页卡片（下一步生效，会把省下的 token 让出来）。'
       + '只在连续做了很多工具调用、且上下文明显变长时用；刚折过一次就别再折。',
@@ -99,7 +106,7 @@ export async function registerTools(ctx) {
     },
   })
 
-  ctx.tools.register({
+  tools.register({
     name: 'ask_folded',
     description: '向一段已折叠的历史提问，不用把它展开。返回结论、置信度与「还需要什么」。'
       + '先看卡片里的取回提示，拿到 span id 再问。',
@@ -175,7 +182,7 @@ export async function registerTools(ctx) {
 
       const assembler = new BlockAssembler()
       try {
-        for await (const chunk of ctx.llm.stream({
+        for await (const chunk of llm.stream({
           provider,
           model,
           messages: [{ role: 'user', content: [{ type: 'text', text: prompt }] }],
@@ -208,7 +215,7 @@ export async function registerTools(ctx) {
     },
   })
 
-  ctx.tools.register({
+  tools.register({
     name: 'expand_folded',
     description: '把一段已折叠历史的原文取回来（按字取，可分段）。代价是原文会占窗口，'
       + '所以先用 ask_folded 问；问不出来再展。',
@@ -258,7 +265,8 @@ export async function registerTools(ctx) {
     },
   })
 
-  // 供压缩后端在自己 realm 里共享同一份账本（同一模块实例，无需传对象）。
+  // 诊断计数走 globalThis：给已加载模块加新导出在热应用下不生效（见 Docs 落地记录）
+  globalThis.__dcoToolsRegistered = 3
   ctx.logger?.info?.('[context-optimize] 工具已注册：fold_context / ask_folded / expand_folded')
 }
 

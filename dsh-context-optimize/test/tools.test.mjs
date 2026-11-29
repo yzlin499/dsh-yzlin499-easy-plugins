@@ -32,8 +32,12 @@ function makeCtx({ stream } = {}) {
     llm: { stream: stream ?? (async function* () { yield { text: 'ANSWER: 默认\nCONFIDENCE: high\nNEED: (none)' } }) },
     agents: { currentInitiator: () => ({ session: { id: 'sess-1', requestHeader: () => ({ config: { provider: 'p', model: 'm' } }) } }) },
     tools: { register(definition) { tools.set(definition.name, definition); return () => {} } },
+    _services: { tools: null, llm: null },
     _tools: tools,
   }
+  ctx._services.tools = ctx.tools
+  ctx._services.llm = ctx.llm
+  ctx.get = (name) => ctx._services[name]
   return ctx
 }
 

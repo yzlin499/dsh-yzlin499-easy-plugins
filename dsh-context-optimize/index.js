@@ -123,6 +123,8 @@ export function apply(ctx) {
           preset: resolved.preset,
           // 诊断：preset 是从服务拿的、还是从会话头文件兜底拿的。
           presetSource: resolved.source,
+          // 诊断：本进程里三个工具注册过几次（0 = 注册没跑到）
+          toolsRegistered: globalThis.__dcoToolsRegistered ?? 0,
           services: {
             agents: typeof ctx.get?.('agents') === 'object',
             agentPresets: typeof ctx.get?.('agentPresets') === 'object',
