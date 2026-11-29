@@ -21,23 +21,27 @@ const MAX_ENTRIES = 50
 
 /** 这个会话跑在哪个模式（agent preset）上。
  *
- *  先问服务（内存里最准），拿不到再退到会话头文件——头文件第一帧就写着
- *  `agentPreset`，新会话只有几百字节，读一次就能判定，不依赖任何服务可见性。
+ *  必须走 `ctx.get(...)` 取服务：本插件没有声明 inject，`ctx.agents` 这种属性访问
+ *  是 undefined（曾经因此静默落到下面那个「会话头文件」兜底，而头文件是**建会话那一刻**
+ *  的快照——中途切模式不会改写它，于是界面上明明切到了「上下文优化」，这里却报 standard）。
  */
 const presetCache = new Map()
 const PRESET_TTL_MS = 30_000
 
 function presetFromServices(ctx, sessionId) {
   try {
-    const agent = ctx.agents?.get?.(sessionId)
+    const agents = ctx.get?.('agents')
+    const agent = agents?.get?.(sessionId)
     if (agent === undefined || agent === null) return null
-    const preset = ctx.agentPresets?.presetForSession?.(agent.session)
+    const presets = ctx.get?.('agentPresets')
+    const preset = presets?.presetForSession?.(agent.session)
     return typeof preset === 'string' && preset.length > 0 ? preset : null
   } catch {
     return null
   }
 }
 
+/** 兜底：会话头文件里的 `agentPreset`（**建会话时**的值，切过模式就不准了）。 */
 function presetFromDisk(sessionId) {
   const hit = presetCache.get(sessionId)
   if (hit !== undefined && Date.now() - hit.at < PRESET_TTL_MS) return hit.preset
@@ -63,7 +67,11 @@ function presetFromDisk(sessionId) {
 }
 
 function presetOf(ctx, sessionId) {
-  return presetFromServices(ctx, sessionId) ?? presetFromDisk(sessionId)
+  const fromServices = presetFromServices(ctx, sessionId)
+  if (fromServices !== null) return { preset: fromServices, source: 'services' }
+  const fromDisk = presetFromDisk(sessionId)
+  if (fromDisk !== null) return { preset: fromDisk, source: 'disk' }
+  return { preset: null, source: 'none' }
 }
 
 export function apply(ctx) {
@@ -104,6 +112,7 @@ export function apply(ctx) {
         }
         const sessionId = url.searchParams.get('session') ?? ''
         const entries = history.get(sessionId) ?? []
+        const resolved = presetOf(ctx, sessionId)
         const body = {
           sessionId,
           folded: entries.length,
@@ -111,7 +120,13 @@ export function apply(ctx) {
           nodes: entries.reduce((sum, entry) => sum + entry.nodes, 0),
           entries,
           // 客户端拿它判断「这一页该不该显示大纲」：只有上下文优化模式才有意义。
-          preset: presetOf(ctx, sessionId),
+          preset: resolved.preset,
+          // 诊断：preset 是从服务拿的、还是从会话头文件兜底拿的。
+          presetSource: resolved.source,
+          services: {
+            agents: typeof ctx.get?.('agents') === 'object',
+            agentPresets: typeof ctx.get?.('agentPresets') === 'object',
+          },
         }
         res.setHeader('content-type', 'application/json; charset=utf-8')
         res.setHeader('cache-control', 'no-store')
