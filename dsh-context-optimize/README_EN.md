@@ -3,11 +3,13 @@
 Adds a new **agent mode** (preset) to DSH: `上下文优化` / Context Optimize. It inherits
 every plugin of the shipped `standard` preset and replaces only the **compaction
 backend**: instead of an eight-section prose summary, an earlier span of history is
-folded into a **single card**.
+folded into a **single card** that the model can ask about, expand, and actually read back.
 
-> Status: **v0.2**. Ships the card-shaped compaction backend, a fold admission gate,
-> three agent tools (`fold_context`, `ask_folded`, `expand_folded`) backed by a local
-> archive, and a sidebar page. In-place restore of a folded span is v0.3.
+> Status: **v0.6.0 preview**. The theme of this release is "retrieval must be real":
+> model-visible output, session ownership, cross-restart archives and superseded
+> constraints were all fixed; the card gained "Conclusions" and verbatim "Evidence";
+> and `/fold-tree` folds once and hands the whole fold tree to a fresh agent for audit.
+> See [the 0.6.0 write-up](../Docs/context-optimize/实现-v0.6-取回与诊断.md) (Chinese).
 
 ## Why
 
@@ -19,14 +21,61 @@ balanced span with a model-written eight-section summary. It is solid, but:
 
 This mode instead:
 
-- **renders a card** with a fixed skeleton (what happened / original request / files /
-  commands / errors / still open / dead ends), so the model can skim it;
-- **archives the original span** (memory + `~/.dsh/storages/context-optimize/spans/…`)
-  so the agent can ask about it or read it back;
+- **renders a card** with a fixed skeleton (what happened / conclusions / original request /
+  evidence / files / commands / errors / still open / dead ends / retrieve), so the model
+  can skim it;
+- **archives the original span** (memory + `~/.dsh/storages/context-optimize/spans/<session>/`)
+  so the agent can ask about it or read it back — including after a restart;
 - **asks a low-effort "cruise" call** for the one-line claim, the conclusions and the
-  open items, while files, commands and errors are **extracted deterministically by code**;
+  open items, while files, commands, errors, evidence lines and dead ends are
+  **extracted deterministically by code**;
 - **gates folding**: the first fold always passes, later folds require another N tool
   steps (default 6).
+
+## `/fold-tree`: fold now, then audit the whole tree
+
+```
+/fold-tree
+/fold-tree any repeated folding?
+```
+
+Fixed order: **fold once, lay out the tree, then start a fresh agent to audit it**.
+
+- **Fold**: drives the official `compactNow` (safe range + full transaction). It folds even
+  below the water mark; when no safe range exists you get an honest message and the audit
+  still runs.
+- **Lay out**: every folded span (`sp_` id, seq range, shadowed tokens, archive path, card
+  body) plus the current context size and the constraint ledger. Beyond 60K characters it
+  truncates newest-first and says how many spans were omitted.
+- **Audit**: starts a **new agent** (spawn provider, result delivered back to this session).
+  It sees only the cards — exactly what a future model would see. It checks whether each
+  card's conclusions match its evidence, which facts live only in the archive, whether dead
+  ends are mislabelled, whether later cards repeat earlier ones, and whether constraints
+  conflict. **Diagnosis only**: no code changes, no folding, no file writes.
+
+A new command rather than changing `/compact`: `/compact` has official semantics (fold once,
+report counts) and should not grow a sub-agent side effect.
+
+## Constraint ledger (v0.5, fixed in v0.6)
+
+Sentences where the user says "must / never / only" are recorded **verbatim** and attached to
+the **system prompt** — surface node 0, which compaction can never shadow, so the ledger is
+structurally immune to folding.
+
+- Deterministic extraction: trigger regexes + sentence splitting; injected blocks
+  (`<system-reminder>`, `<referenced-sessions>`, `<compacted-summary>`) are **not** user speech.
+- **Nothing is ever auto-invalidated.** Repeating a sentence refreshes its turn/timestamp, so
+  "must use pwsh → must use bash → must use pwsh" ends up with pwsh in force. Entries with
+  similar subjects are annotated with "if they conflict, the newer one wins"; the model
+  decides, the code does not arbitrate (similar ≠ contradictory).
+- Rendering is **newest first**; over budget, older entries are omitted (at least 4 kept) and
+  the omission is reported with the turns involved.
+- Persisted per session at `~/.dsh/storages/context-optimize/ledger/<session>.json`.
+
+Background: [Lost in Context Compaction](https://arxiv.org/abs/2608.11242) (user constraints are
+the first thing compaction loses) and
+[U-Fold](https://aclanthology.org/2026.findings-acl.897/) (folding loses fine-grained
+constraints, so the user's own words must survive verbatim).
 
 ## Mode prompt (edit this Markdown file)
 
@@ -47,11 +96,26 @@ What the mode tells the model lives in [`prompts/fold-mode.md`](prompts/fold-mod
 | `ask_folded` | Ask a folded span a question → answer / confidence / what it still needs | **first choice**: cheap, keeps the raw text out of the context |
 | `expand_folded` | Read back the archived text (`offset`/`limit` paging) | fallback when asking fails |
 
-`ask_folded` feeds only the card plus keyword-picked archive excerpts to one low-effort
-call. `expand_folded` returns the text **into the tool result** — in-place restore needs a
-verified Session append/replace path and is scheduled for v0.3. `fold_context` only queues:
-the surface can only change between steps, so the call itself stays in history as a receipt
-and is later swallowed by a subsequent fold; a second call within 30 s is refused (debounce).
+Three hard rules in this release:
+
+1. **The text must actually reach the model.** The host contract for `output.render()` says it
+   is the *"pure projection … to Native/model content"* — so `render` now returns the `text` /
+   `answer` payload. v0.5.0 returned only "archived text (0–24 / 24 chars)", which made retrieval
+   a no-op.
+2. **Session ownership comes from `exec.agent` only.** Without it the call fails loudly instead
+   of falling back to the most recently active session (which read the wrong archive).
+3. **Cross-restart retrieval.** Archive = memory + `index.json` / `<spanId>.txt` under
+   `~/.dsh/storages/context-optimize/spans/<session>/` (400K chars per span). A memory miss
+   falls back to disk; only when both miss does the tool say "no such span".
+
+Also: `ask_folded` feeds only the card plus keyword-picked excerpts to one low-effort call; when
+none of the question's keywords occur it says so instead of pretending the head of the archive is
+relevant; an empty answer is reported as `ok=false` + `confidence: low`. `expand_folded` returns
+the text **into the tool result** — in-place restore needs a verified Session append/replace path
+and is scheduled for a later release. `fold_context` only queues, and the next `agent/pre-step`
+redeems it through the official `context-overflow` branch (i.e. `selectCompactableRange(…, 0)` +
+`compactRegion`), so it **really folds below the water mark**; a second call within 30 s is
+refused (debounce).
 
 ## Install
 
@@ -70,12 +134,15 @@ dsh plugin --profile web add "github:yzlin499/dsh-yzlin499-easy-plugins#path:/ds
 ```
 
 Restart DSH; the mode picker then offers **上下文优化**.
+(Row-only changes in `cordis.patch.yml` hot-apply; **JS changes need a restart** — the ESM
+module cache is process-wide.)
 
 ## Usage
 
 1. Start a session and switch to the **上下文优化** mode.
 2. Work as usual. Under token pressure, older task spans are folded into a card.
 3. `/compact` still works — it drives the same backend.
+4. `/fold-tree [focus]` folds once and starts an audit agent for the whole fold tree.
 
 ## UI: sidebar "Context outline" page
 
@@ -100,18 +167,28 @@ client-side guess. Unknown values render as `—`.
 ## How it works
 
 ```
-agent/pre-step ──> official pressure check (default W×0.8)
+agent/pre-step ──> official pressure check (default W×0.8)  or  a queued fold_context
                      │
-                     ├─ admission gate: ≥6 tool steps since the last fold? (first fold always)
+                     ├─ admission gate: ≥6 tool steps since the last fold? (first fold / explicit request always)
                      ├─ range selection (official: oldest balanced span; node 0 is never shadowed)
-                     ├─ cruise call (low effort) → claim + open items
-                     └─ deterministic extraction (files / commands / errors) + template → card
-                          → `compaction/summary` + one replacing user/message
+                     ├─ drop the system prompt the host prepends; archive only the real conversation
+                     ├─ cruise call (low effort) → claim + conclusions + open items
+                     ├─ deterministic extraction (files / commands / errors / verbatim evidence / dead ends) → card
+                     ├─ write the archive to disk before rendering the "Retrieve" section
+                     └─ compaction/summary → replacing user/message → compaction/end
+                              ↑ only an error-free `end` promotes the span and arms the debounce
 ```
 
 - **Inherit, do not rewrite**: transactions, `compaction/start|summary|end` locking,
   tool-pair balancing and the checkpoint source all come from the official
-  `BasicCompactionEngine`; only `compactIfNeeded` (admission) and `summarize` (card) are overridden.
+  `BasicCompactionEngine`; only `compactIfNeeded` (admission + explicit folds) and
+  `summarize` (card) are overridden.
+- **Two-phase registration**: `summarize()` only stages the span; it is promoted when the
+  host's `compaction/end` carries no error. A rejected fold (range changed, card not smaller,
+  commit failure) leaves neither the ledger nor the disk claiming "folded".
+- **Hard card budget**: above 400 estimated tokens the card drops detail in a fixed order
+  (files → commands → claim truncated → evidence halved) and keeps the addresses in "Retrieve";
+  the header token counts are real estimates (CJK at 1.5 chars/token), no hard-coded `~0.4K`.
 - **Same event vocabulary**: it still writes `compaction/*`, so `/compact`, the context
   panel and `toolResultPruner` keep working.
 - **Fail soft**: if the cruise call fails, aborts or truncates, the card falls back to
@@ -126,31 +203,40 @@ On the `context-optimize-compaction` row in `cordis.patch.yml`:
 | `minToolStepsBetweenFolds` | `6` | Tool steps required between folds; `0` disables the gate |
 | `cruiseProvider` / `cruiseModel` | `''` | Route used to write the card; empty follows the routed request |
 | `maxTokens` | `2000` | Card output cap (a card is far smaller) |
+| `cardBudgetTokens` | `400` | Card render budget; detail is dropped in a fixed order above it |
 | `locale` | `zh` | Card language: `zh` / `en` |
-| `retrievalTools` | `false` | Turn on once `ask` / `expand` exist (v0.2); adds the "Retrieve" section |
+| `retrievalTools` | `true` | Render the "Retrieve" section (needs the ask/expand tools) |
+| `persist` | `true` | Write the disk archive; `false` keeps memory only (tests) |
+| `spansRoot` | `''` | Archive root; empty derives it from `DSH_HOME` |
 
 Thresholds and retention (`thresholdRatio`, `retainRatio`, …) keep the official
 defaults and are not exposed by this package yet.
 
 ## Known limits
 
-- No `fold` / `ask` / `expand` tools yet: folding is pressure-driven, and reading the
-  original text is left to the official session log / `session_query` facilities.
-- Range selection is still the official "oldest balanced span", not episode boundaries;
-  episode selection needs precise surface-event iteration and is scheduled for v0.2.
-- The "dead ends" section is derived from error lines by code and is not exhaustive.
+- `expand_folded` returns the text into the tool result, not an in-place restore of history.
+- Range selection is still the official "oldest balanced span", not episode boundaries.
+- The archive is written **at fold time**, while the official `tool-result-pruner` has
+  already trimmed long outputs to 4K head + 1K tail. Making "hide old outputs but keep the
+  originals retrievable" real requires capturing at tool-result time — that is the
+  precondition for the next release (L1 observation hiding).
+- Memory keeps the newest 32 spans (the disk index and bodies are not capped); losing an
+  archive never affects the session itself.
 
 ## Roadmap
 
-- **v0.2**: `ask` + `expand` tools; archive index (L1: shadowedSeqs + hash) and spill
-  full-text補漏 (L2).
-- **v0.3**: episode-based range selection and cruise suggestions (advice only).
-- **v0.4**: fork-based A/B replay of "folded vs unfolded" on the same questions.
+- **v0.7 (P2)**: L1 observation hiding (capture at tool-result time, then hide old/long/used-up
+  outputs) plus phase cards and a pre-fold handoff check (full-context plan vs card-only plan).
+- **Evaluation**: three-arm pairing — A official compaction / B + reversible old-output hiding /
+  C + phase cards and the handoff check; same model, repo snapshot and session prefix, judged per
+  task rather than on averages.
 
 ## Design notes
 
+- [实现-v0.6-取回与诊断.md](../Docs/context-optimize/实现-v0.6-取回与诊断.md) (Chinese)
+- [审核-v0.5.0-折叠架构与更新建议.md](../Docs/context-optimize/审核-v0.5.0-折叠架构与更新建议.md) (Chinese)
+- [设计-v0.5-四层与交接检查.md](../Docs/context-optimize/设计-v0.5-四层与交接检查.md) (Chinese)
 - [设计-分层折叠与巡航.md](../Docs/context-optimize/设计-分层折叠与巡航.md) (Chinese)
-- [调研-官方上下文机制.md](../Docs/context-optimize/调研-官方上下文机制.md) (Chinese)
 
 ## License
 

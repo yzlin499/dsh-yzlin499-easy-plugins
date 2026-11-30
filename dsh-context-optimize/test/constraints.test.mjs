@@ -2,6 +2,7 @@ import { test } from 'node:test'
 import assert from 'node:assert/strict'
 
 import {
+  MIN_RENDERED,
   extractFromMessage,
   looksLikeConstraint,
   mergeLedger,
@@ -50,28 +51,41 @@ test('抽取：中文/英文约束，带 turn 与时间', () => {
   assert.equal(en.length, 2)
 })
 
-test('合并：同句去重，主题重叠高的旧约束标 superseded?（只标记不删）', () => {
-  let ledger = mergeLedger([], [{
-    id: 'a', text: '必须用 pwsh 跑测试', at: 1, turn: 1, status: 'active',
-  }])
-  ledger = mergeLedger(ledger, [{
-    id: 'b', text: '必须用 bash 跑测试', at: 2, turn: 5, status: 'active',
-  }])
-  assert.equal(ledger.length, 2)
-  assert.equal(ledger[0].status, 'superseded?')
-  assert.equal(ledger[0].supersededBy, 'b')
-  assert.equal(ledger[1].status, 'active')
+test('改口：三次重申后生效的是最新一次（旧版按全文去重，最终生效的是第二次）', () => {
+  // 审核文档里的复现：必须用 pwsh → 必须用 bash → 必须用 pwsh
+  let ledger = []
+  ledger = mergeLedger(ledger, [{ id: 'a', text: '必须用 pwsh 跑测试', at: 1, turn: 1 }])
+  ledger = mergeLedger(ledger, [{ id: 'b', text: '必须用 bash 跑测试', at: 2, turn: 2 }])
+  ledger = mergeLedger(ledger, [{ id: 'c', text: '必须用 pwsh 跑测试', at: 3, turn: 3 }])
+  assert.equal(ledger.length, 2, '同一句话不重复入账')
+  const newest = [...ledger].sort((left, right) => right.at - left.at)[0]
+  assert.equal(newest.text, '必须用 pwsh 跑测试', '最新一次重申必须成为最新生效的一条')
+  assert.equal(newest.turn, 3)
+  assert.equal(newest.repeat, 2)
 
-  // 同句重复出现不再新增
-  const again = mergeLedger(ledger, [{ id: 'b', text: '必须用 bash 跑测试', at: 3, turn: 6, status: 'active' }])
-  assert.equal(again.length, 2)
+  // 渲染时最新的排在最前面
+  const text = renderLedger(ledger)
+  const lines = text.split('\n').filter((line) => line.startsWith('- '))
+  assert.match(lines[0], /pwsh/)
+})
+
+test('合并：主题相近但不自动作废（相似 ≠ 否定）', () => {
+  let ledger = mergeLedger([], [{ id: 'a', text: '必须用 pwsh 跑测试', at: 1, turn: 1 }])
+  ledger = mergeLedger(ledger, [{ id: 'b', text: '必须用 bash 跑测试', at: 2, turn: 5 }])
+  assert.equal(ledger.length, 2)
+  assert.ok(ledger.every((entry) => entry.status === undefined || entry.status === 'active'))
+  // 两条都还在，渲染时互相标注「主题相近」
+  const text = renderLedger(ledger)
+  assert.match(text, /主题相近/)
+  assert.match(text, /pwsh/)
+  assert.match(text, /bash/)
 })
 
 test('主题无关的两条约束互不影响', () => {
-  let ledger = mergeLedger([], [{ id: 'a', text: '不要动 main 分支', at: 1, status: 'active' }])
-  ledger = mergeLedger(ledger, [{ id: 'b', text: '只用 pwsh，不要 bash', at: 2, status: 'active' }])
-  assert.equal(ledger[0].status, 'active')
-  assert.equal(ledger[1].status, 'active')
+  let ledger = mergeLedger([], [{ id: 'a', text: '不要动 main 分支', at: 1 }])
+  ledger = mergeLedger(ledger, [{ id: 'b', text: '只用 pwsh，不要 bash', at: 2 }])
+  assert.equal(ledger.length, 2)
+  assert.ok(!renderLedger(ledger).includes('主题相近'))
 })
 
 test('subjectTokens / overlap 基本行为', () => {
@@ -85,23 +99,35 @@ test('subjectTokens / overlap 基本行为', () => {
 test('渲染：空账本返回空串；有账本时逐字列出并给提示', () => {
   assert.equal(renderLedger([]), '')
   const ledger = mergeLedger([], [
-    { id: 'a', text: '不要动 main 分支', at: 1, turn: 2, status: 'active' },
-    { id: 'b', text: '只改 dsh-context-optimize', at: 2, turn: 3, status: 'active' },
+    { id: 'a', text: '不要动 main 分支', at: 1, turn: 2 },
+    { id: 'b', text: '只改 dsh-context-optimize', at: 2, turn: 3 },
   ])
   const text = renderLedger(ledger, { locale: 'zh' })
-  assert.match(text, /用户约束（逐字保留，永不压缩）/)
-  assert.match(text, /- 不要动 main 分支（第 2 轮）/)
+  assert.match(text, /用户约束（逐字保留，永不压缩；最新的在前）/)
   assert.match(text, /- 只改 dsh-context-optimize（第 3 轮）/)
+  assert.match(text, /- 不要动 main 分支（第 2 轮）/)
   assert.match(text, /不要改写/)
 })
 
-test('渲染：英文 locale 与超量提示', () => {
-  const many = Array.from({ length: 12 }, (_, index) => ({
-    id: `c${index}`, text: `constraint number ${index} only`, at: index, status: 'active',
+test('渲染：超量时先保最新几条，更早的只报数量与轮次', () => {
+  const many = Array.from({ length: 40 }, (_, index) => ({
+    id: `c${index}`, text: `第 ${index} 条约束：不要动目录 ${index}`, at: index, turn: index,
   }))
-  const text = renderLedger(many, { locale: 'en' })
+  const text = renderLedger(many, { maxChars: 600 })
+  const listed = text.split('\n').filter((line) => line.startsWith('- 第')).length
+  assert.ok(listed >= MIN_RENDERED, `至少保留 ${MIN_RENDERED} 条，实际 ${listed}`)
+  assert.ok(listed < many.length)
+  assert.match(text, /另有 \d+ 条更早的约束/)
+  assert.match(text, /- 第 39 条约束/, '最新的一条必须在')
+})
+
+test('渲染：英文 locale', () => {
+  const many = Array.from({ length: 12 }, (_, index) => ({
+    id: `c${index}`, text: `constraint number ${index} only`, at: index,
+  }))
+  const text = renderLedger(many, { locale: 'en', maxChars: 200 })
   assert.match(text, /Standing constraints from the user/)
-  assert.match(text, /\(\+\d+ earlier active constraints\)/)
+  assert.match(text, /older constraints/)
 })
 
 test('重建：从事件流回放得出同样的账本', () => {

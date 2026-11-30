@@ -8,11 +8,21 @@
  *     单独维护约束能显著提高保留率；
  *   · "U-Fold"：折叠真正丢的是细粒度约束与中间事实，所以用户原话必须逐字保留。
  *
+ * 一条设计红线（审核文档）：**不要自动作废任何一条**。
+ * 主题相似只能说明两句话在说同一件事，不能说明后一句否定前一句
+ * （「不要动 main」和「不要动 Docs」可以共存）。所以这里只做两件事：
+ *   1. 同一句话被重说时，把它的**生效顺序**更新到最新（旧版按全文去重，
+ *      导致「必须用 pwsh → 必须用 bash → 必须用 pwsh」最终生效的是 bash）；
+ *   2. 主题相近的条目在渲染时**互相标注**，由模型判断冲突、以新的一条为准。
+ *
  * 纯函数为主，方便 node --test 直接测。
  */
 
-export const MAX_RENDERED = 8
 export const MAX_TEXT = 240
+/** 渲染时至少保留这么多条（超预算才省略，且按「更早的」优先省略）。 */
+export const MIN_RENDERED = 4
+/** 默认渲染预算（字符）。系统提示词要付每一次请求的钱，不能无限长。 */
+export const RENDER_BUDGET_CHARS = 2000
 
 /** 触发词：句中出现了它，才可能是一条约束。 */
 const TRIGGERS = [
@@ -127,58 +137,104 @@ export function extractFromMessage(message, meta = {}) {
 }
 
 /**
- * 合并进账本：按文本去重；新约束与旧约束主题重叠足够高时，
- * 把旧的标成 `superseded?`（**只标记不删除**——用户原话要留着查）。
+ * 合并进账本。
+ *
+ * 同一句话被重说 → 更新它的轮次/时间戳（= 变成最新生效的一条），
+ * 不新增、不删除、**不作废任何一条**。
  */
 export function mergeLedger(ledger, incoming, options = {}) {
-  const threshold = Number(options.overlapThreshold ?? 0.6)
-  const next = [...ledger]
-  for (const entry of incoming) {
-    if (next.some((existing) => existing.text === entry.text)) continue
-    const tokens = subjectTokens(entry.text)
-    for (const existing of next) {
-      if (existing.status !== 'active') continue
-      if (overlap(tokens, subjectTokens(existing.text)) >= threshold) {
-        existing.status = 'superseded?'
-        existing.supersededBy = entry.id
-      }
+  const next = [...(ledger ?? [])]
+  for (const entry of incoming ?? []) {
+    const existing = next.find((item) => item.text === entry.text)
+    if (existing !== undefined) {
+      existing.turn = entry.turn ?? existing.turn
+      existing.at = Math.max(Number(existing.at) || 0, Number(entry.at) || 0)
+      existing.repeat = (Number(existing.repeat) || 1) + 1
+      continue
     }
-    next.push(entry)
+    if (next.some((item) => item.id === entry.id)) continue
+    next.push({ ...entry, repeat: Number(entry.repeat) || 1 })
   }
+  void options
   return next
 }
 
-/** 渲染成系统提示词里的一段；没有约束时返回空串（不占 token）。 */
+/** 新旧顺序：时间戳优先，同刻按轮次。 */
+function byRecency(ledger) {
+  return [...ledger].sort((left, right) => {
+    const at = (Number(left.at) || 0) - (Number(right.at) || 0)
+    if (at !== 0) return at
+    return (Number(left.turn) || 0) - (Number(right.turn) || 0)
+  })
+}
+
+/**
+ * 与这条主题最相近的**更新**的一条（只标注更旧的那条，避免每行都挂提示）。
+ * 两条都留着：相似 ≠ 否定，由模型判断冲突。
+ */
+function nearestConflict(entry, entries, threshold) {
+  const tokens = subjectTokens(entry.text)
+  let best
+  for (const other of entries) {
+    if (other === entry) continue
+    if ((Number(other.at) || 0) <= (Number(entry.at) || 0)) continue
+    const score = overlap(tokens, subjectTokens(other.text))
+    if (score < threshold) continue
+    if (best === undefined || score >= best.score) best = { other, score }
+  }
+  return best
+}
+
+/**
+ * 渲染成系统提示词里的一段；没有约束时返回空串（不占 token）。
+ *
+ * 最新的排在最前面（模型对开头更敏感），并明确写「以最新的一条为准」。
+ */
 export function renderLedger(ledger, options = {}) {
   const locale = options.locale === 'en' ? 'en' : 'zh'
-  const active = ledger.filter((entry) => entry.status === 'active')
-  const superseded = ledger.filter((entry) => entry.status !== 'active')
-  if (active.length === 0 && superseded.length === 0) return ''
+  const budget = Number(options.maxChars ?? RENDER_BUDGET_CHARS)
+  const threshold = Number(options.overlapThreshold ?? 0.6)
+  const all = (ledger ?? []).filter((entry) => typeof entry?.text === 'string' && entry.text.length > 0)
+  if (all.length === 0) return ''
 
+  const newestFirst = byRecency(all).reverse()
   const head = locale === 'en'
-    ? '## Standing constraints from the user (verbatim, never summarized)'
-    : '## 用户约束（逐字保留，永不压缩）'
+    ? '## Standing constraints from the user (verbatim, never summarized; newest first)'
+    : '## 用户约束（逐字保留，永不压缩；最新的在前）'
   const lines = [head]
+  let used = head.length
+  let rendered = 0
 
-  for (const entry of active.slice(-MAX_RENDERED)) {
+  for (const entry of newestFirst) {
     const turn = entry.turn === null || entry.turn === undefined
       ? ''
       : (locale === 'en' ? ` (turn ${entry.turn})` : `（第 ${entry.turn} 轮）`)
-    lines.push(`- ${entry.text}${turn}`)
+    const conflict = nearestConflict(entry, all, threshold)
+    const note = conflict === undefined
+      ? ''
+      : (locale === 'en'
+        ? ` [nearer the newer turn ${conflict.other.turn ?? '?'}; if they conflict, the newer one wins]`
+        : `［与更新的第 ${conflict.other.turn ?? '?'} 轮主题相近；冲突时以较新的一条为准］`)
+    const line = `- ${entry.text}${turn}${note}`
+    if (rendered >= MIN_RENDERED && used + line.length > budget) break
+    lines.push(line)
+    used += line.length
+    rendered += 1
   }
-  if (active.length > MAX_RENDERED) {
+
+  const omitted = all.length - rendered
+  if (omitted > 0) {
+    const turns = newestFirst.slice(rendered)
+      .map((entry) => entry.turn)
+      .filter((turn) => turn !== null && turn !== undefined)
+      .slice(0, 8)
     lines.push(locale === 'en'
-      ? `- (+${active.length - MAX_RENDERED} earlier active constraints)`
-      : `- （另有 ${active.length - MAX_RENDERED} 条更早的生效约束）`)
-  }
-  if (superseded.length > 0) {
-    lines.push(locale === 'en'
-      ? `Earlier requirements possibly replaced by later ones: ${superseded.length}. If a conflict matters, ask instead of guessing.`
-      : `更早的要求中有 ${superseded.length} 条可能已被后续要求取代；有冲突时以最新为准，拿不准就问。`)
+      ? `- (+${omitted} older constraints${turns.length === 0 ? '' : ` from turn ${turns.join(', ')}`}; ask instead of guessing)`
+      : `- （另有 ${omitted} 条更早的约束${turns.length === 0 ? '' : `（第 ${turns.join('、')} 轮）`}；拿不准就问）`)
   }
   lines.push(locale === 'en'
-    ? 'These are quoted from the user; do not paraphrase them away.'
-    : '以上为用户原话，不要改写、不要当作已过期的历史忽略。')
+    ? 'These are quoted from the user; do not paraphrase them away, and follow the newest requirement when two conflict.'
+    : '以上为用户原话，不要改写、不要当作已过期的历史忽略；两条冲突时以更新的一条为准。')
   return lines.join('\n')
 }
 

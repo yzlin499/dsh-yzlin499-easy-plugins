@@ -2,15 +2,20 @@
  * 卡片：折叠结果的唯一对外形态。
  *
  * 纯函数模块——不碰 ctx、不发请求，方便 node --test 直接测。
- * 设计约束（见 Docs/context-optimize/设计-分层折叠与巡航.md）：
+ * 设计约束（见 Docs/context-optimize/设计-v0.5-四层与交接检查.md）：
  *   1. 渲染与状态分离：机读 facts 在插件侧，模型只看到这里的文本；
  *   2. 骨架固定、段落不省略（空段落写「—」），便于模型扫读与父卡确定性合成；
- *   3. 必含 id / 时间 / turn 区间 / token 数 / 取回方式；禁含正文、长输出、reasoning。
+ *   3. 必含 id / 时间 / turn 区间 / token 数 / 取回方式；禁含正文、长输出、reasoning；
+ *   4. **预算硬约束**：超过 CARD_BUDGET_TOKENS 就按固定顺序丢细节（文件 → 命令
+ *      → claim 截断），卡头的 token 数必须是真实估算，不许写死「~0.4K」
+ *      （审核文档：一条长命令能生成 3.5K 的卡，卡头还说 0.4K）；
+ *   5. **证据内联**：卡片自带 1–3 行逐字引文。ACM 那篇的结论是强模型很少主动
+ *      调取回工具，所以「可问、可展」只是兜底，主干事实必须直接躺在卡上。
  */
 
-export const CARD_VERSION = 1
+export const CARD_VERSION = 2
 
-/** 卡片长度上限（估算 token）。超了就砍「做了什么」的细节，不砍死路/未闭合/取回。 */
+/** 卡片长度上限（估算 token）。超了按固定顺序丢细节。 */
 export const CARD_BUDGET_TOKENS = 400
 
 const PATH_RE = /(?:^|[\s'"`([])((?:\.{0,2}\/)?[\w@.-]+(?:\/[\w@.-]+)*\.(?:js|mjs|cjs|ts|tsx|jsx|json|md|ya?ml|py|ps1|sh|toml|ini|css|html|sql))(?![\w@.-])/g
@@ -22,10 +27,16 @@ function trimTrailing(value) {
 }
 const ERR_RE = /(?:^|\n)\s*(?:.*?)((?:[A-Z][A-Z0-9_]{2,}(?:_[A-Z0-9]+)*|ERR_[A-Z_]+|error TS\d+|Error: |TypeError: |SyntaxError: ).{0,140})/g
 
+/** 明确写着「这条路走不通」的句子才算死路——零误杀优先。 */
+const DEAD_END_RE = /(?:死路|走不通|行不通|别再试|不要重试|放弃这条|绕不过去|此路不通)/u
+/** 看起来像「拍板」的句子，用来挑证据行。 */
+const DECISION_RE = /(?:决定|确定|改成|就用|最终|结论|所以|因此|定下来|settled|decided|we will|go with)/iu
+
 const MAX_FILES = 12
 const MAX_CMDS = 8
 const MAX_ERRORS = 6
 const MAX_TEXT = 240
+const MAX_EVIDENCE = 3
 
 /** 折叠区里的一段可读文本（来自任意角色的 content block）。 */
 function collectText(node, out) {
@@ -36,6 +47,57 @@ function collectText(node, out) {
   if (typeof node.text === 'string') out.push(node.text)
   if (typeof node.content === 'string') out.push(node.content)
   else if (node.content && typeof node.content === 'object') collectText(node.content, out)
+}
+
+/** 按行切，保留原文（证据要逐字引）。 */
+function meaningfulLines(messages) {
+  const lines = []
+  for (const message of messages ?? []) {
+    const texts = []
+    collectText(message?.content ?? message, texts)
+    for (const text of texts) {
+      for (const raw of String(text).split(/\r?\n/u)) {
+        const line = raw.trim()
+        if (line.length < 8) continue
+        if (line.startsWith('[call ')) continue
+        lines.push({ line: line.slice(0, 400), role: String(message?.role ?? '') })
+      }
+    }
+  }
+  return lines
+}
+
+/**
+ * 挑 1–3 行逐字证据：先错误，再「拍板」句，最后一条不一样的行。
+ * 全部确定性（正则 + 位置），不调模型。
+ */
+export function evidenceOf(messages, facts) {
+  const picked = []
+  const push = (line) => {
+    if (line === undefined || line === '') return
+    if (picked.some((existing) => existing === line)) return
+    picked.push(line)
+  }
+  for (const error of facts?.errors ?? []) push(error.text)
+  const lines = meaningfulLines(messages)
+  const decision = [...lines].reverse().find((entry) => DECISION_RE.test(entry.line) && entry.line.length <= 300)
+  if (decision !== undefined) push(decision.line)
+  const lastUser = [...lines].reverse().find((entry) => entry.role === 'user' && entry.line.length <= 300)
+  if (lastUser !== undefined) push(lastUser.line)
+  return picked.slice(0, MAX_EVIDENCE)
+}
+
+/** 显式写着「别再试」的句子。 */
+export function deadEndsOf(messages) {
+  const found = []
+  for (const entry of meaningfulLines(messages)) {
+    if (!DEAD_END_RE.test(entry.line)) continue
+    const line = entry.line.slice(0, MAX_TEXT)
+    if (found.includes(line)) continue
+    found.push(line)
+    if (found.length >= 3) break
+  }
+  return found
 }
 
 /** 从消息里确定性抽取事实：文件、命令、错误、工具名、用户原始请求。 */
@@ -53,14 +115,14 @@ export function buildFacts(messages, options = {}) {
 
   const commands = new Map()
   for (const match of blob.matchAll(CMD_RE)) {
-    const cmd = trimTrailing(match[1]).replace(/\s+/g, ' ')
+    const cmd = trimTrailing(match[1]).replace(/\s+/gu, ' ')
     if (cmd.length < 3) continue
     commands.set(cmd, (commands.get(cmd) ?? 0) + 1)
   }
 
   const errors = []
   for (const match of blob.matchAll(ERR_RE)) {
-    const line = match[1].trim().replace(/\s+/g, ' ').slice(0, MAX_TEXT)
+    const line = match[1].trim().replace(/\s+/gu, ' ').slice(0, MAX_TEXT)
     if (line.length < 6) continue
     if (errors.some((existing) => existing === line)) continue
     errors.push(line)
@@ -82,7 +144,7 @@ export function buildFacts(messages, options = {}) {
         for (const key of ['command', 'cmd', 'script']) {
           const value = parsed[key]
           if (typeof value === 'string' && value.trim().length >= 3) {
-            argCommands.push(value.trim().replace(/\s+/g, ' '))
+            argCommands.push(value.trim().replace(/\s+/gu, ' '))
           }
         }
       }
@@ -128,7 +190,9 @@ export function cardId(facts, meta = {}) {
 
 const EN = {
   what: 'What happened',
+  conclude: 'Conclusions',
   request: 'Original request',
+  evidence: 'Evidence (verbatim)',
   files: 'Files',
   commands: 'Commands',
   errors: 'Errors',
@@ -138,11 +202,16 @@ const EN = {
   none: '—',
   restored: 'restored',
   unclaimed: '(no summary line)',
+  omitted: (count) => `(+${count} more, see retrieve)`,
+  full: 'full text (incl. dropped detail)',
+  truncated: 'archive truncated: only the first part is retrievable',
 }
 
 const ZH = {
   what: '做了什么',
+  conclude: '结论',
   request: '原始请求',
+  evidence: '证据（逐字）',
   files: '涉及文件',
   commands: '命令',
   errors: '错误',
@@ -150,8 +219,11 @@ const ZH = {
   dead: '死路（别重试）',
   retrieve: '取回',
   none: '—',
-  restored: '已还原',
+  restored: '全文',
   unclaimed: '（未标注）',
+  omitted: (count) => `（另有 ${count} 项，见取回）`,
+  full: '归档原文（含被省略的细节）',
+  truncated: '归档已截断：只能取回前一段',
 }
 
 function labels(locale) {
@@ -166,55 +238,95 @@ function section(title, lines, L) {
 /**
  * 渲染卡片正文。
  * @param {object} facts - buildFacts() 的结果。
- * @param {object} meta - { id, turns:[start,end], startedAt, tokens, foldedAtTurn, claim, locale, deadEnds, open, folded }
+ * @param {object} meta - { id, shadowedTokens, turns, startedAt, foldedAtTurn, claim,
+ *   conclude, evidence, open, deadEnds, locale, retrieval, archive: {truncated, path} }
  * @returns {string} 模型看到的卡片文本。
  */
 export function renderCard(facts, meta = {}) {
   const L = labels(meta.locale)
   const id = meta.id ?? cardId(facts, meta)
+  const budget = Number(meta.budget ?? CARD_BUDGET_TOKENS)
   const turns = meta.turns ? ` · turns ${meta.turns[0]}–${meta.turns[1]}` : ''
   const time = meta.startedAt ? ` · ${meta.startedAt}` : ''
-  const tokenText = meta.tokens ? ` · ${formatTokens(meta.tokens)} tok → ~0.4K` : ''
   const foldedAt = meta.foldedAtTurn ? ` · folded @turn ${meta.foldedAtTurn}` : ''
-  const header = `[${id}${time}${turns}${tokenText}${foldedAt}]`
 
   const claim = (meta.claim ?? '').trim() || L.unclaimed
+  const conclude = (meta.conclude ?? []).map((line) => `- ${line}`)
+  const evidence = (meta.evidence ?? []).map((line) => `> ${line}`)
+  const open = (meta.open ?? []).map((line) => `- ${line}`)
+  const dead = (meta.deadEnds ?? []).map((line) => `- ${line}`)
+  const errors = (facts.errors ?? []).map(({ text }) => `- ${text}`)
 
-  const parts = [header, section(L.what, [claim], L)]
+  /** 组装正文；detail 控制「可丢的细节」。 */
+  const assemble = (detail, claimText = claim, evidenceLines = evidence) => {
+    const parts = [section(L.what, [claimText], L)]
+    if (conclude.length > 0) parts.push(section(L.conclude, conclude, L))
+    if (facts.userAsk) parts.push(section(L.request, [`> ${facts.userAsk}`], L))
+    if (evidenceLines.length > 0) parts.push(section(L.evidence, evidenceLines, L))
+    if (detail.files) {
+      const rows = (facts.files ?? []).map((path) => `- ${path}`)
+      if (!detail.filesFull && (facts.files ?? []).length > 0) rows.push(L.omitted((facts.files ?? []).length))
+      parts.push(section(L.files, rows, L))
+    }
+    if (detail.commands) {
+      const rows = (facts.commands ?? []).map(({ cmd, count }) => `- ${cmd}${count > 1 ? ` ×${count}` : ''}`)
+      parts.push(section(L.commands, rows, L))
+    }
+    parts.push(section(L.errors, errors, L))
+    parts.push(section(L.open, open, L))
+    parts.push(section(L.dead, dead, L))
 
-  if (facts.userAsk) parts.push(section(L.request, [`> ${facts.userAsk}`], L))
-
-  parts.push(section(L.files, (facts.files ?? []).map((path) => `- ${path}`), L))
-  parts.push(section(
-    L.commands,
-    (facts.commands ?? []).map(({ cmd, count }) => `- ${cmd}${count > 1 ? ` ×${count}` : ''}`),
-    L,
-  ))
-  parts.push(section(L.errors, (facts.errors ?? []).map(({ text }) => `- ${text}`), L))
-  parts.push(section(L.open, (meta.open ?? []).map((line) => `- ${line}`), L))
-  parts.push(section(L.dead, (meta.deadEnds ?? []).map((line) => `- ${line}`), L))
-
-  // v0.2 提供 ask/expand 工具后才渲染取回段：没有工具却写「可以问」，
-  // 等于教模型去调用一个不存在的工具。
-  if (meta.retrieval === true) {
-    parts.push(section(L.retrieve, [
-      `ask ${id} "<question>"`,
-      `expand ${id} <${L.restored}>`,
-    ], L))
+    // 有了 ask/expand 工具后才渲染取回段：没有工具却写「可以问」，
+    // 等于教模型去调用一个不存在的工具。
+    if (meta.retrieval === true) {
+      const rows = [`ask ${id} "<question>"`, `expand ${id} ${L.full}`]
+      if (meta.archive?.truncated === true) rows.push(`⚠ ${L.truncated}`)
+      parts.push(section(L.retrieve, rows, L))
+    }
+    return parts.join('\n\n')
   }
 
-  return parts.join('\n\n')
+  const header = (body) => {
+    const shadowed = Number(meta.shadowedTokens)
+    const price = Number.isFinite(shadowed) && shadowed > 0
+      ? ` · ~${formatTokens(shadowed)} tok → ~${formatTokens(estimateTokens(body))} tok`
+      : ` · ~${formatTokens(estimateTokens(body))} tok`
+    return `[${id}${time}${turns}${price}${foldedAt}]`
+  }
+
+  // 预算：先保全部细节，超了按固定顺序丢（文件 → 命令 → claim 截断 → 证据减半）。
+  let body = assemble({ files: true, commands: true, filesFull: true })
+  if (estimateTokens(header(body) + body) > budget) body = assemble({ files: false, commands: true })
+  if (estimateTokens(header(body) + body) > budget) body = assemble({ files: false, commands: false })
+  if (estimateTokens(header(body) + body) > budget) {
+    body = assemble({ files: false, commands: false }, `${claim.slice(0, 160)}${claim.length > 160 ? '…' : ''}`)
+  }
+  if (estimateTokens(header(body) + body) > budget) {
+    body = assemble({ files: false, commands: false }, `${claim.slice(0, 160)}…`, evidence.slice(0, 1))
+  }
+  // 最后的兜底：极端卡片（一行巨长命令）硬截断，但保留骨架。
+  const head = header(body)
+  const limit = Math.max(budget, 120) * 4
+  const text = `${head}\n\n${body}`
+  return text.length > limit ? `${text.slice(0, limit)}\n…(卡片截断)` : text
+}
+
+/** 与官方 token meter 同量级：ASCII 约 4 字符/token，CJK 约 1.5 字符/token。 */
+export function estimateTokens(text) {
+  const source = String(text ?? '')
+  if (source.length === 0) return 0
+  let cjk = 0
+  for (const char of source) {
+    if (/\p{Script=Han}/u.test(char)) cjk += 1
+  }
+  const ascii = source.length - cjk
+  return Math.ceil(ascii / 4 + cjk / 1.5)
 }
 
 export function formatTokens(tokens) {
   if (!Number.isFinite(tokens)) return '?'
   if (tokens >= 1000) return `${(tokens / 1000).toFixed(1)}K`
   return String(tokens)
-}
-
-/** 粗略 token 估算（与官方 token meter 同一量级：约 4 字符/token，CJK 偏低，仅用于预算判断）。 */
-export function estimateTokens(text) {
-  return Math.ceil(String(text ?? '').length / 4)
 }
 
 /** 巡航一次性调用的指令：只让它写「做了什么」与两点结论，其余字段由代码抽取。 */

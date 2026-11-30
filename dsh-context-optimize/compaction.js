@@ -4,25 +4,39 @@
  * 做法：继承官方 `BasicCompactionEngine`（事务、锁、事件、checkpoint 全复用），
  * 只覆盖两处：
  *   1. `compactIfNeeded` —— 加一道「折叠准入」闸门，防止走一步折一下；
+ *      主 agent 主动 `fold_context` 时走官方 `context-overflow` 分支兑现
+ *      （内部就是 `selectCompactableRange(…, 0)` + `compactRegion`，水位以下也真折）。
  *   2. `summarize`      —— 不再产出官方八段摘要，而是让「巡航」写一句话结论，
  *                          其余字段由代码确定性抽取，渲染成一页卡片。
  *
  * 为什么继承而不是重写：官方把「归档先落盘 → 校验 → 改 surface → 写事件」的
  * 顺序、`compaction/*` 锁语义、tool-pair 平衡校验都放在 region/summarizer 里，
  * 重写等于把这些正确性重新赌一遍。
+ *
+ * 两段式登记（审核文档高危项）：`summarize()` 只 `stageSpan()`，
+ * 宿主的 `compaction/end` 没有 error 才 `commitPending()` 转正、才上防抖锁。
+ * 宿主拒稿时账本与磁盘都不显示「已折叠」。
  */
 
 import {
   CLAIM_INSTRUCTION,
   buildFacts,
-  cardId,
+  deadEndsOf,
   estimateTokens,
+  evidenceOf,
   parseClaim,
   renderCard,
 } from './lib/card.js'
-import { archiveRoot, persistSpan, renderTranscript, spanIdOf } from './lib/archive.js'
+import { archiveRoot, renderTranscript, spanIdOf, splitSystem } from './lib/archive.js'
 import { extractFromMessage, mergeLedger, renderLedger } from './lib/constraints.js'
-import { consumeFoldRequest, getSpan, hasFoldRequest, noteFoldLanded, recordSpan } from './lib/store.js'
+import { enableSpans, MAX_BODY_CHARS, spanStore } from './lib/spans.js'
+import {
+  commitPending,
+  consumeFoldRequest,
+  dropPending,
+  hasFoldRequest,
+  stageSpan,
+} from './lib/store.js'
 import { mkdir, readFile, writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
 
@@ -38,8 +52,14 @@ const DEFAULTS = {
   maxTokens: 2000,
   /** 卡片语言；'zh' | 'en'。 */
   locale: 'zh',
+  /** 卡片渲染预算（估算 token）；超了按固定顺序丢细节。 */
+  cardBudgetTokens: 400,
   /** v0.2 起提供 fold/ask/expand 工具，卡片默认渲染「取回」段。 */
   retrievalTools: true,
+  /** 是否把归档写到磁盘（测试里关掉，避免污染 ~/.dsh）。 */
+  persist: true,
+  /** 归档根目录；留空按 DSH_HOME 推导。 */
+  spansRoot: '',
 }
 
 export async function apply(ctx, config = {}) {
@@ -56,6 +76,11 @@ export async function apply(ctx, config = {}) {
     throw new Error('[context-optimize] 找不到 BlockAssembler：@deepseek-ai/dsh-llm 版本不匹配')
   }
 
+  // 归档：进程内一份、磁盘一份；磁盘那份让重启后还能按 span id 取回。
+  if (options.persist !== false) {
+    enableSpans(options.spansRoot.length > 0 ? { root: options.spansRoot } : {})
+  }
+
   class ContextOptimizeCompaction extends BasicCompactionEngine {
     constructor(innerCtx) {
       // 阈值/保留策略沿用官方默认；本包只接管「什么时候折」与「折成什么」。
@@ -65,13 +90,37 @@ export async function apply(ctx, config = {}) {
       this.toolStepsSinceFold = new Map()
       /** sessionId → 本会话是否已经折过（首折不受闸门限制） */
       this.hasFolded = new Set()
-      /** 最近一次卡片，便于 /compact 之外的诊断读取 */
+      /** sessionId → 最近一次卡片，便于诊断读取 */
       this.lastCard = new Map()
+      /** sessionId → 最近一次成功提交的区间信息（compaction/summary 给的） */
+      this.lastSummary = new Map()
 
       innerCtx.on('session/event', (session, event) => {
-        if (event?.type !== 'tool/call') return
         const key = session?.id ?? 'unknown'
-        this.toolStepsSinceFold.set(key, (this.toolStepsSinceFold.get(key) ?? 0) + 1)
+        if (event?.type === 'tool/call') {
+          this.toolStepsSinceFold.set(key, (this.toolStepsSinceFold.get(key) ?? 0) + 1)
+          return
+        }
+        if (event?.type === 'compaction/summary') {
+          this.lastSummary.set(key, {
+            start: event.data?.shadowedRange?.start ?? null,
+            end: event.data?.shadowedRange?.end ?? null,
+            tokens: Number(event.data?.shadowedTokenCount) || 0,
+            nodes: Array.isArray(event.data?.shadowedSeqs) ? event.data.shadowedSeqs.length : 0,
+          })
+          return
+        }
+        if (event?.type !== 'compaction/end') return
+        // 宿主拒稿（选区变了 / 卡片不比原文小 / 提交失败）时 end 带 error：
+        // 这时绝不能把这一段记成「已折叠」。
+        if (event.data?.error !== undefined) {
+          const dropped = dropPending(key)
+          if (dropped) this.ctx.logger?.warn?.('[context-optimize] 折叠未提交，已丢弃这一段归档登记')
+          return
+        }
+        const patch = this.lastSummary.get(key) ?? {}
+        this.lastSummary.delete(key)
+        commitPending(key, patch)
       })
     }
 
@@ -86,22 +135,22 @@ export async function apply(ctx, config = {}) {
     }
 
     async compactIfNeeded(agent, trigger, signal) {
-      if (trigger === 'pressure' && !this.admitted(agent)) return null
       const sessionId = agent.session.id
-      consumeFoldRequest(sessionId)
-      const result = await super.compactIfNeeded(agent, trigger, signal)
+      const requested = hasFoldRequest(sessionId)
+      if (trigger === 'pressure' && !requested && !this.admitted(agent)) return null
+      if (requested) consumeFoldRequest(sessionId)
+      // 主动折叠：借用官方 context-overflow 分支——它就是
+      // `selectCompactableRange(session, measure, 0)` + `compactRegion`，
+      // 所以「水位以下什么都不做」的旧毛病没有了。
+      const effective = requested ? 'context-overflow' : trigger
+      const result = await super.compactIfNeeded(agent, effective, signal)
       if (result !== null && result !== undefined) {
         this.hasFolded.add(sessionId)
         this.toolStepsSinceFold.set(sessionId, 0)
-        // summarize() 先把归档按时间记下；拿到真实位置后回填，工具才能按 span 定位。
-        const latest = [...(getSpan(sessionId) ? [getSpan(sessionId)] : [])][0]
-        if (latest !== undefined) recordSpan(sessionId, {
-          ...latest,
-          start: result.shadowedRange?.start ?? latest.start,
-          end: result.shadowedRange?.end ?? latest.end,
-          tokens: Number(result.shadowedTokenCount) || latest.tokens,
-          nodes: Array.isArray(result.shadowedSeqs) ? result.shadowedSeqs.length : latest.nodes,
-        })
+      } else if (requested) {
+        // 没有可折的安全区间：如实告诉下一轮（回执已经承诺过要折）。
+        this.ctx.logger?.info?.('[context-optimize] 主动折叠：当前没有安全可折的区间')
+        dropPending(sessionId)
       }
       return result
     }
@@ -112,7 +161,9 @@ export async function apply(ctx, config = {}) {
      * 否则一次模型抖动就会卡住整轮。
      */
     async summarize(input, agent, signal) {
-      const facts = buildFacts(input.messages)
+      // 官方给的 messages 是 [systemMessage, ...region]；系统提示词不是「被折掉的对话」。
+      const { region } = splitSystem(input.messages)
+      const facts = buildFacts(region)
       const header = agent.session.requestHeader()?.config
       const provider = options.cruiseProvider || header?.provider || ''
       const model = options.cruiseModel || header?.model || ''
@@ -120,28 +171,49 @@ export async function apply(ctx, config = {}) {
         throw new Error('[context-optimize] 没有可用的巡航路由：先路由一次请求，或在 preset 里配置 cruiseProvider/cruiseModel')
       }
 
-      const { claim, open } = await this.writeClaim(input, agent, signal, provider, model)
-      // 归档：折叠时把区域原文自己留一份（含磁盘），给 ask/expand 用。
-      const transcript = renderTranscript(input.messages)
-      const spanId = spanIdOf(input.messages, { at: Date.now() })
+      const { claim, conclude, open } = await this.writeClaim(input, agent, signal, provider, model)
+      const transcript = renderTranscript(region)
+      const shadowedTokens = estimateTokens(transcript)
+      const sessionId = agent.session.id
+      const spanId = spanIdOf(region, { sessionId, transcript })
+      const truncated = transcript.length > MAX_BODY_CHARS
       const text = renderCard(facts, {
         id: spanId,
         claim,
+        conclude,
         open,
+        evidence: evidenceOf(region, facts),
+        deadEnds: deadEndsOf(region),
         locale: options.locale,
-        tokens: estimateTokens(JSON.stringify(input.messages)),
+        shadowedTokens,
+        budget: options.cardBudgetTokens,
         retrieval: options.retrievalTools,
+        archive: { truncated },
       })
-      const entry = recordSpan(agent.session.id, {
+
+      // 先落盘再登记：工具立刻能按 id 取回，重启后也能。
+      const store = options.persist === false ? null : spanStore()
+      if (store !== null) {
+        const saved = await store.save(sessionId, {
+          id: spanId,
+          tokens: shadowedTokens,
+          card: text,
+          at: Date.now(),
+        }, transcript)
+        if (!saved.ok) {
+          this.ctx.logger?.warn?.(`[context-optimize] 归档落盘失败（本进程内仍可取回）：${saved.error}`)
+        }
+      }
+
+      stageSpan(sessionId, {
         id: spanId,
         card: text,
         text: transcript,
-        tokens: estimateTokens(JSON.stringify(input.messages)),
+        tokens: shadowedTokens,
         at: Date.now(),
+        truncated,
       })
-      noteFoldLanded(agent.session.id)
-      void this.persistArchive(agent.session.id, spanId, transcript, entry)
-      this.lastCard.set(agent.session.id, text)
+      this.lastCard.set(sessionId, text)
       return {
         summary: [{ type: 'text', text }],
         rawOutput: [{ type: 'text', text }],
@@ -152,18 +224,7 @@ export async function apply(ctx, config = {}) {
       }
     }
 
-    /** 落盘一份归档原文；失败只记日志，不影响折叠本身。 */
-    async persistArchive(sessionId, spanId, text, entry) {
-      try {
-        const root = archiveRoot(process.env, process.env.USERPROFILE ?? process.env.HOME ?? '')
-        const file = await persistSpan({ mkdir, writeFile }, { join }, root, sessionId, spanId, text)
-        if (file !== null && entry !== undefined) entry.path = file
-      } catch (error) {
-        this.ctx.logger?.warn?.(`[context-optimize] 归档落盘失败（不影响折叠）：${String(error?.message ?? error)}`)
-      }
-    }
-
-    /** 一次低思考档的巡航调用；任何失败都吞掉并返回空 claim。 */
+    /** 一次低思考档的巡航调用；任何失败都吞掉并返回空的 claim/结论。 */
     async writeClaim(input, agent, signal, provider, model) {
       const messages = [
         ...input.messages,
@@ -184,18 +245,18 @@ export async function apply(ctx, config = {}) {
         })) assembler.push(chunk)
       } catch (error) {
         this.ctx.logger?.warn?.(`[context-optimize] 巡航写卡失败，降级为确定性卡片：${String(error?.message ?? error)}`)
-        return { claim: '', open: [] }
+        return { claim: '', conclude: [], open: [] }
       }
       const finish = assembler.finish
       if (finish?.kind === 'error' || finish?.kind === 'aborted' || finish?.kind === 'max-tokens') {
-        return { claim: '', open: [] }
+        return { claim: '', conclude: [], open: [] }
       }
       const text = assembler.blocks()
         .filter((block) => block.type === 'text')
         .map((block) => block.text)
         .join('\n')
       const parsed = parseClaim(text)
-      return { claim: parsed.claim, open: parsed.open }
+      return { claim: parsed.claim, conclude: parsed.conclude, open: parsed.open }
     }
   }
 
@@ -211,8 +272,16 @@ export async function apply(ctx, config = {}) {
     ctx.logger?.warn?.(`[context-optimize] 工具注册失败（不影响折叠）：${String(error?.message ?? error)}`)
   }
 
+  const ledger = await registerConstraintLedger(ctx)
   await registerFoldPrompt(ctx)
-  await registerConstraintLedger(ctx)
+
+  // /fold-tree：主动折一次 + 派生新 agent 诊断整棵折叠树
+  try {
+    const { registerFoldTreeCommand } = await import('./commands.js')
+    await registerFoldTreeCommand(ctx, { ledger, locale: options.locale })
+  } catch (error) {
+    ctx.logger?.warn?.(`[context-optimize] /fold-tree 注册失败：${String(error?.message ?? error)}`)
+  }
 }
 
 /** 解析 persona 前缀的 order（拿不到就退回一个保守值）。 */
@@ -233,26 +302,33 @@ function personaOrder(systemPrompt) {
  *   · Lost in Context Compaction（arXiv 2608.11242）：用户附带约束在压缩时最易消失，
  *     单独维护约束显著提升保留率；
  *   · U-Fold（ACL Findings 2026）：折叠丢的是细粒度约束，用户原话必须逐字保留。
+ *
+ * @returns {{ entriesFor: (sessionId: string) => Array, renderFor: (sessionId: string) => string }}
  */
 async function registerConstraintLedger(ctx) {
   const ledgers = new Map()      // sessionId → entries
   const loading = new Set()      // 已经尝试过磁盘恢复的会话
+  const writing = new Map()      // sessionId → 串行化写盘（避免旧快照覆盖新快照）
   const stage = (globalThis.__dcoLedger ??= { loaded: false, sessions: {}, lastError: null })
   stage.loaded = true
 
   const dirOf = () => join(archiveRoot(process.env, process.env.USERPROFILE ?? process.env.HOME ?? ''), '..', 'ledger')
-  const fileOf = (sessionId) => join(dirOf(), `${sessionId}.json`)
+  const fileOf = (sessionId) => join(dirOf(), `${String(sessionId).replace(/[^A-Za-z0-9_.-]/gu, '_')}.json`)
 
   const persist = (sessionId) => {
-    const entries = ledgers.get(sessionId) ?? []
-    void (async () => {
+    const key = String(sessionId)
+    const snapshot = JSON.stringify(ledgers.get(key) ?? [], null, 2)
+    const previous = writing.get(key) ?? Promise.resolve()
+    const next = previous.then(async () => {
       try {
         await mkdir(dirOf(), { recursive: true })
-        await writeFile(fileOf(sessionId), JSON.stringify(entries, null, 2), 'utf8')
+        await writeFile(fileOf(key), snapshot, 'utf8')
       } catch (error) {
         stage.lastError = String(error?.message ?? error)
       }
-    })()
+    })
+    writing.set(key, next.then(() => undefined, () => undefined))
+    return next
   }
 
   const hydrate = (sessionId) => {
@@ -260,14 +336,16 @@ async function registerConstraintLedger(ctx) {
     loading.add(sessionId)
     void (async () => {
       try {
-        const raw = await readFile(fileOf(sessionId), 'utf8')
-        const parsed = JSON.parse(raw)
+        const parsed = JSON.parse(await readFile(fileOf(sessionId), 'utf8'))
         if (Array.isArray(parsed) && parsed.length > 0 && (ledgers.get(sessionId) ?? []).length === 0) {
           ledgers.set(sessionId, parsed)
         }
       } catch { /* 没有历史账本就是空账本 */ }
     })()
   }
+
+  const entriesFor = (sessionId) => ledgers.get(String(sessionId)) ?? []
+  const renderFor = (sessionId, locale = 'zh') => renderLedger(entriesFor(sessionId), { locale })
 
   ctx.on('session/event', (session, event) => {
     const sessionId = session?.id
@@ -279,19 +357,20 @@ async function registerConstraintLedger(ctx) {
       at: event.time,
     })
     if (found.length === 0) return
-    const before = ledgers.get(sessionId) ?? []
+    const before = entriesFor(sessionId)
     const after = mergeLedger(before, found)
-    if (after.length === before.length) return
+    if (after.length === before.length
+      && after.every((entry, index) => entry === before[index])) return
     ledgers.set(sessionId, after)
     stage.sessions[sessionId] = after.length
-    persist(sessionId)
+    void persist(sessionId)
   })
 
   const systemPrompt = ctx.get?.('systemPrompt')
   if (!systemPrompt || typeof systemPrompt.section !== 'function') {
     stage.lastError = 'systemPrompt 不可见'
     ctx.logger?.warn?.('[context-optimize] systemPrompt 不可见，约束账本未注册')
-    return
+    return { entriesFor, renderFor }
   }
 
   const order = personaOrder(systemPrompt) + 1
@@ -302,11 +381,12 @@ async function registerConstraintLedger(ctx) {
     text: (assembly) => {
       const sessionId = assembly?.agent?.session?.id
       if (sessionId === undefined || sessionId === null) return ''
-      return renderLedger(ledgers.get(sessionId) ?? [], { locale: 'zh' })
+      return renderFor(sessionId, 'zh')
     },
   }))
   stage.order = order
   ctx.logger?.info?.(`[context-optimize] 约束账本已注册（order ${order}）`)
+  return { entriesFor, renderFor }
 }
 
 /**
