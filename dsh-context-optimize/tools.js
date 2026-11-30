@@ -13,7 +13,7 @@ import {
   MAX_ARCHIVE_CHARS,
   excerpts,
 } from './lib/archive.js'
-import { getSpan, listSpans, recentSessionId, recordSpan, requestFold } from './lib/store.js'
+import { foldedWithin, getSpan, listSpans, recentSessionId, recordSpan, requestFold } from './lib/store.js'
 
 export const name = 'dsh-context-optimize-tools'
 export const inject = ['tools', 'llm']
@@ -117,6 +117,10 @@ export async function registerTools(ctx) {
     execute() {
       const sessionId = sessionIdOf(ctx)
       if (sessionId === '') return { ok: false, queued: false, message: '找不到当前会话，无法排队折叠。' }
+      // 防抖：刚折过就别再折（模型看不到「已经折过」这件事，容易被自己的上一步误导）
+      if (foldedWithin(sessionId, 30_000)) {
+        return { ok: false, queued: false, message: '刚刚折过一次（30 秒内）。等上下文再长一些，或先继续手头的活。' }
+      }
       requestFold(sessionId)
       return { ok: true, queued: true, message: '已排队：下一步会把最早的一段历史折成卡片。' }
     },

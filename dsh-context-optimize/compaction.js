@@ -21,7 +21,7 @@ import {
   renderCard,
 } from './lib/card.js'
 import { archiveRoot, persistSpan, renderTranscript, spanIdOf } from './lib/archive.js'
-import { consumeFoldRequest, getSpan, hasFoldRequest, recordSpan } from './lib/store.js'
+import { consumeFoldRequest, getSpan, hasFoldRequest, noteFoldLanded, recordSpan } from './lib/store.js'
 import { mkdir, writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
 
@@ -138,6 +138,7 @@ export async function apply(ctx, config = {}) {
         tokens: estimateTokens(JSON.stringify(input.messages)),
         at: Date.now(),
       })
+      noteFoldLanded(agent.session.id)
       void this.persistArchive(agent.session.id, spanId, transcript, entry)
       this.lastCard.set(agent.session.id, text)
       return {

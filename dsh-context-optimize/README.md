@@ -80,7 +80,8 @@ dsh plugin --profile web add "github:yzlin499/dsh-yzlin499-easy-plugins#path:/ds
 - `expand_folded` 目前是把原文**返回到工具结果**里，不是就地还原历史。就地还原
   （对卡片节点再 `replace` 一次）需要单独验证 Session 的追加/替换 API，排在 v0.3。
 - `fold_context` 只排队：工具执行中没有合法窗口改 surface，真正折叠发生在下一步的
-  `agent/pre-step`。
+  `agent/pre-step`。这次调用本身**留在历史里**（它是回执），几轮之后会被后面的折叠自然吃掉；
+  30 秒内重复调用会被拒绝（防抖）。
 
 ## 界面：侧边栏「上下文大纲」
 

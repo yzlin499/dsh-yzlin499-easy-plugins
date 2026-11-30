@@ -5,6 +5,7 @@ import { apply } from '../tools.js'
 import { excerpts, renderTranscript, spanIdOf } from '../lib/archive.js'
 import {
   consumeFoldRequest,
+  noteFoldLanded,
   getSpan,
   listSpans,
   recordSpan,
@@ -177,4 +178,20 @@ test('archive：spanId 稳定且带 sp_ 前缀', () => {
   assert.match(a, /^sp_[0-9a-f]{8}$/)
   assert.equal(a, b)
   assert.notEqual(a, c)
+})
+
+test('fold_context 防抖：刚折过就拒绝，并说清为什么', async () => {
+  resetStore()
+  const ctx = makeCtx()
+  await apply(ctx)
+  const fold = ctx._tools.get('fold_context')
+
+  assert.equal((await fold.execute({})).queued, true, '首折应放行')
+
+  // 模拟压缩后端刚落地一次折叠
+  noteFoldLanded('sess-1')
+  const second = await fold.execute({})
+  assert.equal(second.ok, false)
+  assert.equal(second.queued, false)
+  assert.match(second.message, /30 秒内/)
 })

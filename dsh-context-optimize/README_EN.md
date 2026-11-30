@@ -49,7 +49,9 @@ What the mode tells the model lives in [`prompts/fold-mode.md`](prompts/fold-mod
 
 `ask_folded` feeds only the card plus keyword-picked archive excerpts to one low-effort
 call. `expand_folded` returns the text **into the tool result** — in-place restore needs a
-verified Session append/replace path and is scheduled for v0.3.
+verified Session append/replace path and is scheduled for v0.3. `fold_context` only queues:
+the surface can only change between steps, so the call itself stays in history as a receipt
+and is later swallowed by a subsequent fold; a second call within 30 s is refused (debounce).
 
 ## Install
 

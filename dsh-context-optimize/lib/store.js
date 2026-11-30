@@ -93,8 +93,22 @@ export function hasFoldRequest(sessionId) {
   return pending.has(String(sessionId ?? ''))
 }
 
+/** sessionId → 最近一次真正落地折叠的时间戳（防抖：别让模型连折） */
+const lastFold = new Map()
+
+export function noteFoldLanded(sessionId) {
+  if (sessionId === undefined || sessionId === null) return
+  lastFold.set(String(sessionId), Date.now())
+}
+
+export function foldedWithin(sessionId, windowMs) {
+  const at = lastFold.get(String(sessionId ?? ''))
+  return typeof at === 'number' && Date.now() - at < windowMs
+}
+
 /** 仅供测试：清空所有状态。 */
 export function resetStore() {
+  lastFold.clear()
   sessions.clear()
   pending.clear()
   lastActive.clear()
