@@ -1,0 +1,15 @@
+dsh-context-optimize 0.5.0：约束账本（第一步落地）+ 论文链接入档
+
+按 v0.5 设计的第一步实现「约束账本」：
+
+- lib/constraints.js：确定性抽取用户消息里的「必须/不要/只许/只改/务必…」句子，
+  切句、去触发词算主题、同主题新约束把旧条目标 superseded?（只标记不删，保留原话与轮次）。
+- 排除注入：<system-reminder> / <referenced-sessions> / <compacted-summary> 块不算用户原话，
+  source.kind !== 'user' 的消息整条跳过（否则会把 AGENTS.md 里的"必须"收进账本）。
+- 挂载方式：注册成**系统提示词的一段**（surface 第 0 号节点），官方压缩永远遮蔽不到 → 永不折叠；
+  text 是组装期求值的函数，账本一变下一步就生效；order = persona + 1，折叠说明顺延到 +2。
+- 持久化：~/.dsh/storages/context-optimize/ledger/<session>.json，重启后可恢复。
+- 端点新增 ledger 诊断字段；测试 45 个全过（新增 11 个约束账本用例）。
+
+文档：Docs/context-optimize/设计-v0.5-四层与交接检查.md 增补「参考文献」，
+每条论文注明它支撑本文的哪一条结论，并附一张结论→依据的简表，方便其他 agent 审核。

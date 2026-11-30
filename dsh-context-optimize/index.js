@@ -130,6 +130,7 @@ export function apply(ctx) {
             toolsStages: globalThis.__dcoToolsStages ?? [],
             // 诊断：折叠提示词（prompts/fold-mode.md）是否注册成功
             prompt: globalThis.__dcoPrompt ?? null,
+            ledger: globalThis.__dcoLedger ?? null,
             services: {
               agents: typeof ctx.get?.('agents') === 'object',
               agentPresets: typeof ctx.get?.('agentPresets') === 'object',

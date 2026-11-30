@@ -21,8 +21,9 @@ import {
   renderCard,
 } from './lib/card.js'
 import { archiveRoot, persistSpan, renderTranscript, spanIdOf } from './lib/archive.js'
+import { extractFromMessage, mergeLedger, renderLedger } from './lib/constraints.js'
 import { consumeFoldRequest, getSpan, hasFoldRequest, noteFoldLanded, recordSpan } from './lib/store.js'
-import { mkdir, writeFile } from 'node:fs/promises'
+import { mkdir, readFile, writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
 
 export const name = 'dsh-context-optimize-compaction'
@@ -211,6 +212,101 @@ export async function apply(ctx, config = {}) {
   }
 
   await registerFoldPrompt(ctx)
+  await registerConstraintLedger(ctx)
+}
+
+/** 解析 persona 前缀的 order（拿不到就退回一个保守值）。 */
+function personaOrder(systemPrompt) {
+  for (const name of ['DEPLOYMENT_PERSONA_PREFIX', 'deployment:persona-prefix']) {
+    try {
+      const resolved = systemPrompt?.getSectionOrder?.(name)
+      if (typeof resolved === 'number' && Number.isFinite(resolved)) return resolved
+    } catch { /* 名字不认就换下一个 */ }
+  }
+  return 1000
+}
+
+/**
+ * 约束账本：挂在系统提示词里（surface 第 0 号节点），所以官方压缩永远折不掉它。
+ *
+ * 论文依据：
+ *   · Lost in Context Compaction（arXiv 2608.11242）：用户附带约束在压缩时最易消失，
+ *     单独维护约束显著提升保留率；
+ *   · U-Fold（ACL Findings 2026）：折叠丢的是细粒度约束，用户原话必须逐字保留。
+ */
+async function registerConstraintLedger(ctx) {
+  const ledgers = new Map()      // sessionId → entries
+  const loading = new Set()      // 已经尝试过磁盘恢复的会话
+  const stage = (globalThis.__dcoLedger ??= { loaded: false, sessions: {}, lastError: null })
+  stage.loaded = true
+
+  const dirOf = () => join(archiveRoot(process.env, process.env.USERPROFILE ?? process.env.HOME ?? ''), '..', 'ledger')
+  const fileOf = (sessionId) => join(dirOf(), `${sessionId}.json`)
+
+  const persist = (sessionId) => {
+    const entries = ledgers.get(sessionId) ?? []
+    void (async () => {
+      try {
+        await mkdir(dirOf(), { recursive: true })
+        await writeFile(fileOf(sessionId), JSON.stringify(entries, null, 2), 'utf8')
+      } catch (error) {
+        stage.lastError = String(error?.message ?? error)
+      }
+    })()
+  }
+
+  const hydrate = (sessionId) => {
+    if (loading.has(sessionId)) return
+    loading.add(sessionId)
+    void (async () => {
+      try {
+        const raw = await readFile(fileOf(sessionId), 'utf8')
+        const parsed = JSON.parse(raw)
+        if (Array.isArray(parsed) && parsed.length > 0 && (ledgers.get(sessionId) ?? []).length === 0) {
+          ledgers.set(sessionId, parsed)
+        }
+      } catch { /* 没有历史账本就是空账本 */ }
+    })()
+  }
+
+  ctx.on('session/event', (session, event) => {
+    const sessionId = session?.id
+    if (sessionId === undefined || sessionId === null) return
+    hydrate(sessionId)
+    if (event?.type !== 'user/message') return
+    const found = extractFromMessage(event.data?.message ?? event.data, {
+      turn: event.data?.turn,
+      at: event.time,
+    })
+    if (found.length === 0) return
+    const before = ledgers.get(sessionId) ?? []
+    const after = mergeLedger(before, found)
+    if (after.length === before.length) return
+    ledgers.set(sessionId, after)
+    stage.sessions[sessionId] = after.length
+    persist(sessionId)
+  })
+
+  const systemPrompt = ctx.get?.('systemPrompt')
+  if (!systemPrompt || typeof systemPrompt.section !== 'function') {
+    stage.lastError = 'systemPrompt 不可见'
+    ctx.logger?.warn?.('[context-optimize] systemPrompt 不可见，约束账本未注册')
+    return
+  }
+
+  const order = personaOrder(systemPrompt) + 1
+  ctx.effect(() => systemPrompt.section({
+    name: 'context-optimize:constraints',
+    order,
+    // 每个组装期求值：账本一变，下一步的系统提示词就跟着变。
+    text: (assembly) => {
+      const sessionId = assembly?.agent?.session?.id
+      if (sessionId === undefined || sessionId === null) return ''
+      return renderLedger(ledgers.get(sessionId) ?? [], { locale: 'zh' })
+    },
+  }))
+  stage.order = order
+  ctx.logger?.info?.(`[context-optimize] 约束账本已注册（order ${order}）`)
 }
 
 /**
@@ -235,13 +331,8 @@ async function registerFoldPrompt(ctx) {
       return
     }
 
-    let order = 1000
-    for (const name of ['DEPLOYMENT_PERSONA_PREFIX', 'deployment:persona-prefix']) {
-      try {
-        const resolved = systemPrompt.getSectionOrder?.(name)
-        if (typeof resolved === 'number' && Number.isFinite(resolved)) { order = resolved + 1; break }
-      } catch { /* 名字不认就换下一个 */ }
-    }
+    // 约束账本占 persona+1，折叠说明放 persona+2
+    const order = personaOrder(systemPrompt) + 2
 
     ctx.effect(() => systemPrompt.section({
       name: 'context-optimize:fold-mode',

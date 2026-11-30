@@ -50,8 +50,20 @@ dsh plugin --profile web add "github:yzlin499/dsh-yzlin499-easy-plugins#path:/ds
 2. 正常干活。token 压力上来时，历史里的早期任务段会被折成一页卡片。
 3. `/compact` 仍然可用（官方命令，走同一个后端）。
 
-## 模式提示词（想微调就改这个 md）
+## 约束账本（v0.5 起）
 
+用户说过的「必须 / 不要 / 只许」这类句子会被**逐字**记进账本，挂在**系统提示词**里
+（surface 第 0 号节点，官方压缩永远遮蔽不到它，所以它**永不折叠**）。
+
+- 抽取是确定性的：正则触发词 + 切句；`<system-reminder>` 之类的注入块**不算**用户原话；
+- 用户改口时，旧条目只标 `superseded?`（不删），新条目生效——原话和轮次都还在；
+- 账本按会话落盘在 `~/.dsh/storages/context-optimize/ledger/<session>.json`，重启后可恢复；
+- 侧栏接口的 `ledger` 字段能看到注册状态与各会话条数。
+
+依据：[Lost in Context Compaction](https://arxiv.org/abs/2608.11242)（用户连带约束在压缩时最易消失）、
+[U-Fold](https://aclanthology.org/2026.findings-acl.897/)（折叠丢的是细粒度约束，原话必须逐字保留）。
+
+## 模式提示词（想微调就改这个 md）
 模式给模型的说明**不在代码里**，而在 [`prompts/fold-mode.md`](prompts/fold-mode.md)：
 
 - 插件启动时读这个文件，注册成**系统提示词的一段**（order 紧跟 persona 之后，名字
