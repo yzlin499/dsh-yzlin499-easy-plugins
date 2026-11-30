@@ -1,8 +1,8 @@
 {
   "name": "dsh-context-optimize",
-  "version": "0.3.8",
+  "version": "0.4.0",
   "private": true,
-  "description": "上下文优化模式：以「卡片折叠」替换官方压缩后端，折叠由巡航判定、卡片可询问，并在输入框下显示上下文大纲轴。",
+  "description": "上下文优化模式：以「卡片折叠」替换官方压缩后端，折叠由巡航判定、卡片可询问，并在侧边栏显示上下文大纲。",
   "type": "module",
   "main": "index.js",
   "license": "MIT",
@@ -14,6 +14,7 @@
     "./lib/card": "./lib/card.js",
     "./lib/store": "./lib/store.js",
     "./lib/archive": "./lib/archive.js",
+    "./prompts/fold-mode.md": "./prompts/fold-mode.md",
     "./cordis.patch.yml": "./cordis.patch.yml",
     "./package.json": "./package.json"
   },

@@ -28,6 +28,17 @@ This mode instead:
 - **gates folding**: the first fold always passes, later folds require another N tool
   steps (default 6).
 
+## Mode prompt (edit this Markdown file)
+
+What the mode tells the model lives in [`prompts/fold-mode.md`](prompts/fold-mode.md), not in code:
+
+- the plugin reads that file at startup and registers it as **one system-prompt section**
+  (order right after persona, name `context-optimize:fold-mode`);
+- edit the Markdown to change wording, add rules, or translate it; reload/reinstall afterwards;
+- an empty file registers nothing (the mode degrades to the standard prompt);
+- registration is visible on the sidebar endpoint as
+  `prompt: {"loaded":true,"order":…,"chars":…}`.
+
 ## Agent tools
 
 | Tool | What it does | When |

@@ -208,4 +208,49 @@ export async function apply(ctx, config = {}) {
     ;(globalThis.__dcoToolsStages ??= []).push('register-threw:' + String(error?.message ?? error))
     ctx.logger?.warn?.(`[context-optimize] 工具注册失败（不影响折叠）：${String(error?.message ?? error)}`)
   }
+
+  await registerFoldPrompt(ctx)
+}
+
+/**
+ * 把 prompts/fold-mode.md 注册成系统提示词的一段。
+ *
+ * 为什么读文件而不是写死在 YAML 里：这份提示词是要**微调**的（措辞、工具用法、
+ * 什么时候该折），放成 md 改完重载即可，不用碰代码。段落 order 取 persona 前缀的
+ * 后一位，保证紧跟人格之后。
+ */
+async function registerFoldPrompt(ctx) {
+  try {
+    const { readFileSync } = await import('node:fs')
+    const text = readFileSync(new URL('./prompts/fold-mode.md', import.meta.url), 'utf8').trim()
+    if (text.length === 0) {
+      globalThis.__dcoPrompt = { loaded: false, reason: 'empty' }
+      return
+    }
+    const systemPrompt = ctx.get?.('systemPrompt')
+    if (!systemPrompt || typeof systemPrompt.section !== 'function') {
+      globalThis.__dcoPrompt = { loaded: false, reason: 'systemPrompt 不可见' }
+      ctx.logger?.warn?.('[context-optimize] systemPrompt 服务不可见，折叠提示词未注册')
+      return
+    }
+
+    let order = 1000
+    for (const name of ['DEPLOYMENT_PERSONA_PREFIX', 'deployment:persona-prefix']) {
+      try {
+        const resolved = systemPrompt.getSectionOrder?.(name)
+        if (typeof resolved === 'number' && Number.isFinite(resolved)) { order = resolved + 1; break }
+      } catch { /* 名字不认就换下一个 */ }
+    }
+
+    ctx.effect(() => systemPrompt.section({
+      name: 'context-optimize:fold-mode',
+      order,
+      text,
+    }))
+    globalThis.__dcoPrompt = { loaded: true, order, chars: text.length }
+    ctx.logger?.info?.(`[context-optimize] 折叠提示词已注册（${text.length} 字，order ${order}）`)
+  } catch (error) {
+    globalThis.__dcoPrompt = { loaded: false, reason: String(error?.message ?? error) }
+    ctx.logger?.warn?.(`[context-optimize] 折叠提示词注册失败：${String(error?.message ?? error)}`)
+  }
 }

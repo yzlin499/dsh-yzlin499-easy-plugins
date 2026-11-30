@@ -128,6 +128,8 @@ export function apply(ctx) {
             // 诊断：本进程里三个工具注册过几次（0 = 注册没跑到）
             toolsRegistered: globalThis.__dcoToolsRegistered ?? 0,
             toolsStages: globalThis.__dcoToolsStages ?? [],
+            // 诊断：折叠提示词（prompts/fold-mode.md）是否注册成功
+            prompt: globalThis.__dcoPrompt ?? null,
             services: {
               agents: typeof ctx.get?.('agents') === 'object',
               agentPresets: typeof ctx.get?.('agentPresets') === 'object',

@@ -50,6 +50,20 @@ dsh plugin --profile web add "github:yzlin499/dsh-yzlin499-easy-plugins#path:/ds
 2. 正常干活。token 压力上来时，历史里的早期任务段会被折成一页卡片。
 3. `/compact` 仍然可用（官方命令，走同一个后端）。
 
+## 模式提示词（想微调就改这个 md）
+
+模式给模型的说明**不在代码里**，而在 [`prompts/fold-mode.md`](prompts/fold-mode.md)：
+
+- 插件启动时读这个文件，注册成**系统提示词的一段**（order 紧跟 persona 之后，名字
+  `context-optimize:fold-mode`）；
+- 想改措辞 / 加规则 / 换语言，直接编辑这个 md，然后重载或重装插件；
+- 文件为空 → 不注册（模式退化成标准提示词）；
+- 是否注册成功看侧栏接口的 `prompt` 字段：`{"loaded":true,"order":…,"chars":…}`。
+
+当前内容（摘要）：怎么读一页卡片（`[sp_xxxxxxxx · …]` + 固定骨架、卡片是既成背景不是新消息、
+`死路` 别重试、`未闭合` 要收尾）、三个工具的代价顺序（`ask_folded` → `expand_folded` →
+`fold_context`）、以及两条禁令（不许编造卡片只概括了的细节；不许为了整洁而折叠）。
+
 ## 主 agent 的三个工具
 
 | 工具 | 作用 | 什么时候用 |
