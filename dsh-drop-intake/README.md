@@ -89,6 +89,36 @@ document 冒泡阶段 ──► 官方 installDocumentDropEvents
 - 超长字符串负载会截断预览（默认 2000 字符），但「原始 JSON」里也是截断后的版本 ——
   需要全文请调大 `DEFAULT_MAX_PREVIEW_CHARS`。
 
+## 实测结论（2026-12-01）
+
+用探针实测了三个来源，结论写在这里，免得后人重走一遍：
+
+| 来源 | 浏览器侧 `types` | 原生 OLE 侧 | 判定 |
+|---|---|---|---|
+| **WPS 协作** | `[]` | `DragContext` / `DragImageBits` / `chromium/x-renderer-taint` | ❌ **死路**。三个全是 Chromium 内部记账数据（`DragImageBits` 就是拖动时跟随鼠标的那张缩略图），**没有任何标准格式**。协作是 Electron 应用，页面在 `dragstart` 时没调 `setData()`，Chromium 不会把私有格式暴露给接收方 |
+| **微信** | `["Files"]` | — | ⚠️ 能抓，但给的是 `聊天记录_20261201_095807.zip`（**467 字节**）—— 装不下任何聊天记录，里面是指向本地存储的指针/清单 |
+| **QQ** | — | — | ❌ 拖不动 |
+
+**所以「协作」的接收规则不用写了，那条路本身不存在。** 正解是走 DevTools 协议 —— 协作启动带
+`--remote-debugging-port=9333`，整个页面 DOM 和 Vuex store 都能直接读，见
+[`dsh-xiezuo`](../dsh-xiezuo/README.md)。
+
+## 配套工具
+
+`tools/` 下是排查用的原生工具，不随插件加载：
+
+| 文件 | 用途 |
+|---|---|
+| [OleDropProbe.cs](tools/OleDropProbe.cs) | 原生 OLE 拖放探针（`IDropTarget` + `OleInitialize`），枚举 `IDataObject` 的全部 `FORMATETC` 并 dump 字节 |
+| [build.ps1](tools/build.ps1) | 用 Windows 自带 `csc` 编译上面的探针，不需要 .NET SDK |
+| [clipboard-probe.ps1](tools/clipboard-probe.ps1) | 剪贴板格式探针：`EnumClipboardFormats` + 每个格式的字节 dump |
+| [cdp.ps1](tools/cdp.ps1) | 极简 CDP 客户端（`ClientWebSocket`），在任意 Electron 应用的调试端口上求值 |
+
+> **`OleDropProbe` 的 v1 有个真 bug**：它用 WinForms 的 `DragEventArgs.Data`，那是个托管包装，
+> 原始的 `FORMATETC` 表在包装那一步就丢了，于是出现「`GetFormats()` 列出 3 个格式，
+> `EnumFormatEtc` 却枚举到 0 个」的自相矛盾。v2 改成原生 `IDropTarget`。
+> 另外 `IEnumFORMATETC.Next` 返回的是 HRESULT（`S_OK` = **0** 不是 1），写成 `== 1` 会一次都进不去。
+
 ## 下一步
 
 探针跑完、拿到真实负载之后，会补上**接收规则**（同一插件包的后续版本）：
@@ -97,6 +127,8 @@ document 冒泡阶段 ──► 官方 installDocumentDropEvents
 - 图片（`image/png` 二进制 / data URI / 网页 `<img>`）→ 图片附件
 - 链接（`text/uri-list`）→ 抓正文或转 `@` 引用
 - 纯文本路径 → 还原成文件附件
+
+> 微信那个 467 字节的 zip 是另一条独立线索：需要解包看里面的指针，再顺着找到本地存储的真实记录。
 
 ## License
 

@@ -1,0 +1,32 @@
+{
+  "name": "dsh-xiezuo",
+  "version": "0.1.0",
+  "description": "WPS 协作 (xiezuo) bridge for DSH: read conversations and chat history out of the Electron app through its DevTools protocol port, as `xiezuo_chats` / `xiezuo_messages` tools.",
+  "type": "module",
+  "main": "index.js",
+  "exports": {
+    ".": "./index.js",
+    "./package.json": "./package.json"
+  },
+  "scripts": {
+    "test": "node --test \"test/*.test.mjs\""
+  },
+  "dsh": {
+    "bundle": {
+      "patch": "./cordis.patch.yml"
+    }
+  },
+  "keywords": [
+    "dsh",
+    "deepseek-harness",
+    "dsh-plugin",
+    "wps",
+    "xiezuo",
+    "cdp",
+    "chat-history"
+  ],
+  "engines": {
+    "node": ">=22"
+  },
+  "license": "MIT"
+}

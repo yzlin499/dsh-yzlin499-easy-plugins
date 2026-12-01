@@ -88,6 +88,7 @@ C 做外部生态与方案设计，D/E/F 对社区「市场 / 更新」类插件
 | 文件 | 内容 |
 |---|---|
 | [dsh-drop-intake/README.md](../dsh-drop-intake/README.md) | 探针的用途、安装、使用、工作原理与已知限制（含「捕获阶段旁挂、不 stopPropagation」的取舍） |
+| [dsh-xiezuo/README.md](../dsh-xiezuo/README.md) | **结论篇**：协作的拖放只给 Chromium 内部格式、内容根本不在里面；改走 CDP（`--remote-debugging-port=9333`）读 DOM，提供 `xiezuo_chats` / `xiezuo_messages` / `xiezuo_status` 三个只读工具 |
 
 ## 写作约定
 

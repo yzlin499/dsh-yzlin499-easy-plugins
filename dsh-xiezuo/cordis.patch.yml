@@ -1,0 +1,6 @@
+# dsh bundle layer: mount the WPS 协作 (xiezuo) CDP bridge.
+# - id: xiezuo —— the row key in the composed tree
+#   name: dsh-xiezuo —— the package whose `main` (index.js) is the host half
+- insert:
+    - id: xiezuo
+      name: dsh-xiezuo

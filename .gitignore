@@ -26,6 +26,10 @@ tmp/
 temp/
 *.tmp
 
+# ── 原生工具编译产物（dsh-drop-intake/tools）────────────
+bin/
+obj/
+
 # ── 调研过程缓存（GitHub 检索临时产物，不入库）──────────
 _memrepos/
 _topic_repos.json
