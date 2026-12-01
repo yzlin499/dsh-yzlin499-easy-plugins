@@ -1,0 +1,8 @@
+# dsh bundle layer: mount the drop-intake probe.
+# - id: drop-intake —— the row key in the composed tree
+#   name: dsh-drop-intake —— the package whose `main` (index.js) is the host half
+# `dsh plugin --profile web add "github:yzlin499/dsh-yzlin499-easy-plugins#path:/dsh-drop-intake"` installs it and
+# auto-registers this patch as a bundle layer (dsh.bundle.patch), so DSH mounts it on boot.
+- insert:
+    - id: drop-intake
+      name: dsh-drop-intake

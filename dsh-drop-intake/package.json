@@ -1,0 +1,40 @@
+{
+  "name": "dsh-drop-intake",
+  "version": "0.1.0",
+  "description": "Drag-and-drop probe for DSH: capture exactly what the browser receives when you drag from WeChat / QQ / Feishu / Unreal Editor and other external apps (MIME types, files, string payloads, directory entries), so intake rules can be built from facts instead of guesses.",
+  "type": "module",
+  "main": "index.js",
+  "exports": {
+    ".": "./index.js",
+    "./client": "./client.js",
+    "./package.json": "./package.json"
+  },
+  "scripts": {
+    "test": "node --test \"test/*.test.mjs\""
+  },
+  "dsh": {
+    "client": {
+      "inject": [
+        "locale"
+      ],
+      "platform": "web"
+    },
+    "bundle": {
+      "patch": "./cordis.patch.yml"
+    }
+  },
+  "keywords": [
+    "dsh",
+    "deepseek-harness",
+    "dsh-plugin",
+    "drag-and-drop",
+    "drop",
+    "clipboard",
+    "probe",
+    "inspector"
+  ],
+  "engines": {
+    "node": ">=20"
+  },
+  "license": "MIT"
+}

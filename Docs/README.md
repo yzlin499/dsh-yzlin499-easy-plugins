@@ -74,6 +74,21 @@ C 做外部生态与方案设计，D/E/F 对社区「市场 / 更新」类插件
 | [审核-v0.5.0-折叠架构与更新建议.md](context-optimize/审核-v0.5.0-折叠架构与更新建议.md) | 2026-11-30 审核，修订早期调研对盈利动机和训练必要性的判断，给出 0.5.0 的取回、会话归属、约束缺陷及阶段卡评测条件 |
 | [实现-v0.6-取回与诊断.md](context-optimize/实现-v0.6-取回与诊断.md) | **0.6.0 落地篇**：把审核六条逐条对宿主源码核对（render 契约 / summarize 早于提交 / `exec.agent` 归属 / 改口去重 / 低水位空转）并全部修掉；补上它没写的四条（系统提示词污染归档、归档晚于裁剪器、spanId 含时间、账本无序列）；卡片升 v2（结论 + 逐字证据 + 真 token 预算）；新增 `/fold-tree` 主动折叠并派新 agent 诊断整棵折叠树 |
 
+### drop-intake —— 把其它 app 的拖放内容接进 DSH（探针已落地 `dsh-drop-intake`）
+
+问题：「从微信 / QQ / 飞书 / UE 拖一段内容进 DSH」到底能不能用、能拿到什么。结论是**先别写接收规则，
+先做探针**——官方 `installDocumentDropEvents` 只认 `Files` 与 `application/x-dsh-file` 两种负载，
+其余一律放行给浏览器，没有任何地方能看见真实内容；在不知道对方给的是 `text/plain`、`text/html`
+还是自定义 MIME 之前，任何接收规则都是猜的。
+
+**探针已落地为插件** [`dsh-drop-intake`](../dsh-drop-intake/README.md)（右下角小胶囊布防 → 拖东西进来 →
+面板列出 types / items / 文件 / 目录 entry / 字符串负载 / 落点 → 一键复制 JSON）。
+接收规则（富文本转 Markdown、图片转附件、链接抓正文、路径还原文件）等探针拿到真实负载后再定。
+
+| 文件 | 内容 |
+|---|---|
+| [dsh-drop-intake/README.md](../dsh-drop-intake/README.md) | 探针的用途、安装、使用、工作原理与已知限制（含「捕获阶段旁挂、不 stopPropagation」的取舍） |
+
 ## 写作约定
 
 - 深度文档是**带日期的快照**：记录当时的 DSH 版本、实测数据与结论，不随代码演进回改。
