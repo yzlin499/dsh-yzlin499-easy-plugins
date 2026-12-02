@@ -31,9 +31,9 @@
 
 | 目录 | 版本 | 一句话 | 构建 / 验证 |
 |---|---|---|---|
-| `ide-mcp-tools` | 0.2.0 | 给 IDE 内置 MCP Server 补工具：`ide_get_editor_state`（活动文件 / 光标 1-based 行列 / 选区 / 选中文本 + 变化 `signature`）、`ide_list_open_files`。无 UI、无 action，靠 `mcpServer.mcpToolset` 扩展点懒加载；`plugin.xml` 显式声明 `com.intellij.modules.platform` + `com.intellij.mcpServer` | JDK 21 + Kotlin 2.4 + IntelliJ Platform Gradle Plugin 2.x，`gradle buildPlugin` 出 zip；Plugin Verifier 1.411 对 Rider 2026.2.1 判 `Compatible` |
+| `dsh-ide-context/ide-mcp-tools` | 0.2.0 | 给 IDE 内置 MCP Server 补工具：`ide_get_editor_state`（活动文件 / 光标 1-based 行列 / 选区 / 选中文本 + 变化 `signature`）、`ide_list_open_files`。无 UI、无 action，靠 `mcpServer.mcpToolset` 扩展点懒加载；`plugin.xml` 显式声明 `com.intellij.modules.platform` + `com.intellij.mcpServer` | JDK 21 + Kotlin 2.4 + IntelliJ Platform Gradle Plugin 2.x，`gradle buildPlugin` 出 zip；Plugin Verifier 1.411 对 Rider 2026.2.1 判 `Compatible` |
 
-> **打包前先 bump 版本号**：改 `ide-mcp-tools/gradle.properties` 的 `pluginVersion`（产物名与 `plugin.xml` 的
+> **打包前先 bump 版本号**：改 `dsh-ide-context/ide-mcp-tools/gradle.properties` 的 `pluginVersion`（产物名与 `plugin.xml` 的
 > `<version>` 都取自它），并同步本表。装进 IDE 时旧版本 jar 要先从 `plugins/ide-mcp-tools/lib/` 移走，
 > 否则同一个插件 ID 出现两份 jar 会加载失败。
 
@@ -52,11 +52,6 @@
 │   ├── context-optimize/       # 上下文优化：生态调研 / 官方机制 / 设计 / v0.2 落地记录
 │   └── codex-import/           # Codex 会话导入系列调研（尚未实现）
 ├── package.json                # 仓库元信息（private，勿发布）
-├── ide-mcp-tools/              # IDE 侧 JetBrains 插件（Kotlin + Gradle，不是 DSH 包）
-│   ├── build.gradle.kts        # 平台用本机 IDE（gradle.properties 的 platformLocalPath）
-│   ├── src/main/kotlin/...     # McpToolset 实现（加工具 = 加 @McpTool 方法）
-│   ├── src/main/resources/META-INF/plugin.xml
-│   └── README.md / README_EN.md
 └── dsh-*/                      # 每个插件包，目录即包结构
     ├── package.json            # 含 dsh.bundle.patch 声明
     ├── cordis.patch.yml        # 挂载行声明（insert）
@@ -66,6 +61,15 @@
     ├── scripts/                # 辅助脚本（可选，如 ctx-menu 的 check.mjs）
     ├── test/                   # node --test 测试（可选）
     └── README.md / README_EN.md # 插件文档（中 / 英，必须双份）
+
+dsh-ide-context/                # 特例：DSH 插件 + 配套的 IDE 侧 JetBrains 插件放同一个包
+├── index.js                    # DSH Host 半侧（注入 IDE 上下文）
+├── package.json / cordis.patch.yml
+└── ide-mcp-tools/              # IDE 侧 JetBrains 插件（Kotlin + Gradle，不是 DSH 包）
+    ├── build.gradle.kts        # 平台用本机 IDE（gradle.properties 的 platformLocalPath）
+    ├── src/main/kotlin/...     # McpToolset 实现（加工具 = 加 @McpTool 方法）
+    ├── src/main/resources/META-INF/plugin.xml
+    └── README.md / README_EN.md
 ```
 
 ## 插件包（bundle）契约

@@ -8,7 +8,7 @@
 
 「让 agent 知道我在看哪段代码」这件事，官方 MCP 拿不到：MCP 能读文件、能开文件，但**没有光标和选区**。所以需要一个连到 IDE 的通道：
 
-- [ide-mcp-tools](../ide-mcp-tools/README.md)（本仓库的 JetBrains 插件）给 IDE 内置 MCP Server 补了 `ide_get_editor_state`；
+- [ide-mcp-tools](./ide-mcp-tools/README.md)（本仓库的 JetBrains 插件）给 IDE 内置 MCP Server 补了 `ide_get_editor_state`；
 - IDE 的 MCP Server 在**路由模式**（`VIA_ROUTER`）下用 `execute_tool` 统一派发这些工具；
 - 本插件在**每次用户消息**时调用这条路由，拿到状态并决定要不要注入。
 

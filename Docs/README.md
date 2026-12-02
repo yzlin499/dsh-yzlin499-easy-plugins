@@ -10,7 +10,7 @@
 | [Install.md](Install.md) | 安装 / 卸载、本地联调（`link:` 方式）、常见安装问题；IDE 侧 JetBrains 插件的构建与安装 |
 | [Settings.md](Settings.md) | 插件配置持久化：官方 `ctx.settings` 机制、历史白名单坑、Host + Client 正确姿势、设置卡片 UI 规范 |
 | [参考.md](参考.md) | 官方文档与插件生态链接 |
-| [../ide-mcp-tools/README.md](../ide-mcp-tools/README.md) | IDE 侧 JetBrains 插件：给 IDE 内置 MCP Server 补编辑器状态工具（非 DSH 插件包） |
+| [../dsh-ide-context/ide-mcp-tools/README.md](../dsh-ide-context/ide-mcp-tools/README.md) | IDE 侧 JetBrains 插件：给 IDE 内置 MCP Server 补编辑器状态工具（非 DSH 插件包） |
 
 ## 深度文档（按主题归档）
 

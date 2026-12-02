@@ -8,7 +8,7 @@ It injects only when **both** conditions hold: the current workspace exposes the
 
 "What am I looking at right now" is exactly what the official MCP server cannot answer: it can read and open files, but it has **no caret and no selection**. So a channel into the IDE is needed:
 
-- [ide-mcp-tools](../ide-mcp-tools/README_EN.md) (the JetBrains plugin in this repo) adds `ide_get_editor_state` to the IDE's built-in MCP Server;
+- [ide-mcp-tools](./ide-mcp-tools/README_EN.md) (the JetBrains plugin in this repo) adds `ide_get_editor_state` to the IDE's built-in MCP Server;
 - in **router mode** (`VIA_ROUTER`) the IDE MCP Server dispatches every tool through `execute_tool`;
 - this plugin calls that router on **every user message**, then decides whether the state is worth injecting.
 

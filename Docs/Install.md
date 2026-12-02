@@ -54,15 +54,15 @@ dsh plugin --profile web remove dsh-ide-context
 
 ## IDE 侧插件（JetBrains）
 
-`ide-mcp-tools/` 不是 DSH 插件包，**不能用 `dsh plugin` 安装**——它是跑在 IDE 里的 JetBrains 插件：
+`dsh-ide-context/ide-mcp-tools/` 不是 DSH 插件包，**不能用 `dsh plugin` 安装**——它是跑在 IDE 里的 JetBrains 插件：
 
 ```powershell
 # 1. 构建（JDK 21；平台直接用本机安装的 IDE，见 gradle.properties 的 platformLocalPath）
-gradle -p ide-mcp-tools buildPlugin
-#    或：.\ide-mcp-tools\build.ps1
+gradle -p dsh-ide-context/ide-mcp-tools buildPlugin
+#    或：.\dsh-ide-context\ide-mcp-tools\build.ps1
 
 # 2. 安装：IDE 里 Settings | Plugins | ⚙ | Install Plugin from Disk…
-#    选 ide-mcp-tools\build\distributions\ide-mcp-tools-<version>.zip，然后重启 IDE
+#    选 dsh-ide-context\ide-mcp-tools\build\distributions\ide-mcp-tools-<version>.zip，然后重启 IDE
 
 # 3. 确认 Settings | Tools | MCP Server 已启用；MCP 客户端工具列表里出现
 #    ide_get_editor_state / ide_list_open_files

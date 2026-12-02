@@ -41,7 +41,7 @@
 
 | 插件 | 用途 | 状态 |
 |---|---|---|
-| [ide-mcp-tools](ide-mcp-tools/README.md) | 给 IDE 内置 MCP Server 补工具：`ide_get_editor_state`（活动文件 / 光标行列 / 选区 / 选中文本 + 变化签名）、`ide_list_open_files`；无 UI、无菜单，靠 MCP 调用拉起 | 可用 |
+| [ide-mcp-tools](dsh-ide-context/ide-mcp-tools/README.md) | 给 IDE 内置 MCP Server 补工具：`ide_get_editor_state`（活动文件 / 光标行列 / 选区 / 选中文本 + 变化签名）、`ide_list_open_files`；无 UI、无菜单，靠 MCP 调用拉起 | 可用 |
 
 
 ## 安装
@@ -71,7 +71,7 @@ dsh plugin --profile web add "github:yzlin499/dsh-yzlin499-easy-plugins#path:/ds
 
 > `ide-mcp-tools` 不走上面这套——它是 JetBrains 插件，用 IDE 的
 > `Settings | Plugins | ⚙ | Install Plugin from Disk…` 装 `build/distributions/*.zip`，
-> 详见 [ide-mcp-tools/README.md](ide-mcp-tools/README.md)。
+> 详见 [dsh-ide-context/ide-mcp-tools/README.md](dsh-ide-context/ide-mcp-tools/README.md)。
 
 代理、`Ignored build scripts` 等安装问题，以及「本地开发时怎么联调」见
 [Docs/Install.md](Docs/Install.md)。
