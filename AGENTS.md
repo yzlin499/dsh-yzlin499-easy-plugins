@@ -26,6 +26,13 @@
 | `dsh-drop-intake` | 0.1.0 | 拖放探针：在 `document` 捕获阶段旁挂监听，抓出「从微信 / QQ / 飞书 / UE 拖进 DSH 时浏览器实际交出的东西」（types / items / 文件 / 目录 entry / 字符串负载 / 落点），面板一键复制 JSON。官方只认 `Files` 与 `application/x-dsh-file`，其余负载从此可见 | 是（纯 DOM，不用 React） | 是 |
 | `dsh-xiezuo` | 0.1.0 | WPS 协作桥接：走 DevTools 协议（`--remote-debugging-port=9333`）只读读取协作的会话列表与聊天记录，提供 `xiezuo_chats` / `xiezuo_messages` / `xiezuo_status` 三个工具。协作的拖放只给 Chromium 内部格式（`DragContext` / `DragImageBits`），CDP 是唯一可行通道 | 否（Host 侧工具） | 是 + 实机端到端 |
 
+### IDE 侧插件（JetBrains，不是 DSH 包）
+
+| 目录 | 版本 | 一句话 | 构建 / 验证 |
+|---|---|---|---|
+| `ide-mcp-tools` | 0.1.0 | 给 IDE 内置 MCP Server 补工具：`ide_get_editor_state`（活动文件 / 光标 1-based 行列 / 选区 / 选中文本 + 变化 `signature`）、`ide_list_open_files`。无 UI、无 action，靠 `mcpServer.mcpToolset` 扩展点懒加载；`plugin.xml` 显式声明 `com.intellij.modules.platform` + `com.intellij.mcpServer` | JDK 21 + Kotlin 2.4 + IntelliJ Platform Gradle Plugin 2.x，`gradle buildPlugin` 出 zip；Plugin Verifier 1.411 对 Rider 2026.2.1 判 `Compatible` |
+
+
 ## 仓库结构
 
 ```
@@ -40,6 +47,11 @@
 │   ├── context-optimize/       # 上下文优化：生态调研 / 官方机制 / 设计 / v0.2 落地记录
 │   └── codex-import/           # Codex 会话导入系列调研（尚未实现）
 ├── package.json                # 仓库元信息（private，勿发布）
+├── ide-mcp-tools/              # IDE 侧 JetBrains 插件（Kotlin + Gradle，不是 DSH 包）
+│   ├── build.gradle.kts        # 平台用本机 IDE（gradle.properties 的 platformLocalPath）
+│   ├── src/main/kotlin/...     # McpToolset 实现（加工具 = 加 @McpTool 方法）
+│   ├── src/main/resources/META-INF/plugin.xml
+│   └── README.md / README_EN.md
 └── dsh-*/                      # 每个插件包，目录即包结构
     ├── package.json            # 含 dsh.bundle.patch 声明
     ├── cordis.patch.yml        # 挂载行声明（insert）

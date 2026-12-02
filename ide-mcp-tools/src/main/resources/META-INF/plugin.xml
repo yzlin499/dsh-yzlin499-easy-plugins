@@ -1,0 +1,23 @@
+<idea-plugin>
+    <!-- 无 UI、无 action、无 tool window：完全靠 mcpServer.mcpToolset 扩展点被 MCP 调用拉起。 -->
+    <id>com.yzlin499.ide-mcp</id>
+    <name>IDE MCP Tools</name>
+    <vendor>yzlin499</vendor>
+
+    <description><![CDATA[
+        Contributes extra MCP tools to the IDE built-in MCP Server.
+    ]]></description>
+
+    <!-- 平台模块：本插件只用 IntelliJ Platform 公开 API，不依赖任何产品特有模块。
+         显式声明后，插件在市场/验证器里的“兼容范围”才是准确的（否则会被判定为
+         “只是因为没声明依赖才和 IDEA 兼容”）。 -->
+    <depends>com.intellij.modules.platform</depends>
+
+    <!-- 必须：宿主 MCP 服务器插件（Rider / IDEA / WebStorm 均内置） -->
+    <depends>com.intellij.mcpServer</depends>
+
+    <extensions defaultExtensionNs="com.intellij">
+        <!-- 一个 toolset 类一行；以后加工具只需在这个类里加 @McpTool 方法 -->
+        <mcpServer.mcpToolset implementation="com.yzlin499.idemcp.IdeToolsToolset"/>
+    </extensions>
+</idea-plugin>

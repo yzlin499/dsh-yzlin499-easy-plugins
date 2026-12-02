@@ -50,6 +50,28 @@ dsh plugin --profile web remove dsh-drop-intake
 dsh plugin --profile web remove dsh-xiezuo
 ```
 
+## IDE 侧插件（JetBrains）
+
+`ide-mcp-tools/` 不是 DSH 插件包，**不能用 `dsh plugin` 安装**——它是跑在 IDE 里的 JetBrains 插件：
+
+```powershell
+# 1. 构建（JDK 21；平台直接用本机安装的 IDE，见 gradle.properties 的 platformLocalPath）
+gradle -p ide-mcp-tools buildPlugin
+#    或：.\ide-mcp-tools\build.ps1
+
+# 2. 安装：IDE 里 Settings | Plugins | ⚙ | Install Plugin from Disk…
+#    选 ide-mcp-tools\build\distributions\ide-mcp-tools-<version>.zip，然后重启 IDE
+
+# 3. 确认 Settings | Tools | MCP Server 已启用；MCP 客户端工具列表里出现
+#    ide_get_editor_state / ide_list_open_files
+```
+
+卸载：`Settings | Plugins` 里搜 `IDE MCP Tools` → Uninstall → 重启。
+
+> 它只依赖内置的 `com.intellij.mcpServer` 与 `com.intellij.modules.platform`，
+> 同一份 zip 可装在 Rider / IDEA / WebStorm 等 262+ 的 IDE 上（换 IDE 版本时改
+> `gradle.properties` 的 `platformLocalPath` 重新构建即可）。
+
 ## 本地联调（改插件代码时）
 
 改完代码要重启 DSH 才能看到效果，但不必每次先 push 到 GitHub。把 profile 里该依赖
