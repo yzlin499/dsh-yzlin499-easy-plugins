@@ -36,18 +36,19 @@ dsh plugin --profile web add "github:yzlin499/dsh-yzlin499-easy-plugins#path:/ds
 
 注入的是一条 `source.kind = 'ide-context'`、`form = 'snapshot'` 的 user 消息（和官方 time-context 插件同一套机制），所以它随本轮请求进入模型，也作为快照留在会话历史里。
 
-注入内容长这样：
+注入内容就一行：
 
 ```
-[IDE 上下文] 下面是用户此刻在 IDE 里的编辑器状态（自动附带，不是用户输入）。
-- 项目: JXHan — I:/Jx3YL/Product/Client/YunLiu
-- 文件: Source/JXHan/Private/Components/BeHitFeedbackComponent.cpp（有未保存修改）
-- 光标: 第 621 行 第 2 列
-- 选区: 第 608 行 10 列 → 第 617 行 1 列（261 字符）
-```cpp
-<选中的代码>
+用户此刻在 IDE 状态:Source/JXHan/Private/Components/BeHitFeedbackComponent.cpp:621:2
 ```
+
+有选区时给起止行列：
+
 ```
+用户此刻在 IDE 状态:Source/Demo.cs:621:2-630:7
+```
+
+项目名/路径、选中文本都不带——只给「文件 + 位置」，模型自己按需读文件。
 
 ## 配置
 
@@ -58,8 +59,6 @@ dsh plugin --profile web add "github:yzlin499/dsh-yzlin499-easy-plugins#path:/ds
 ```json
 {
   "enabled": true,
-  "includeSelectionText": true,
-  "maxSelectionChars": 2000,
   "timeoutMs": 3000,
   "toolCommand": "ide_get_editor_state"
 }
@@ -68,8 +67,6 @@ dsh plugin --profile web add "github:yzlin499/dsh-yzlin499-easy-plugins#path:/ds
 | 键 | 默认 | 说明 |
 |---|---|---|
 | `enabled` | `true` | 总开关 |
-| `includeSelectionText` | `true` | 是否带选中文本（关掉只带行号） |
-| `maxSelectionChars` | `2000` | 选中文本字符上限（IDE 侧再按自己的上限截断） |
 | `timeoutMs` | `3000` | 单次路由调用超时；超时按失败处理（不注入） |
 | `toolCommand` | `ide_get_editor_state` | 路由命令里的工具名 |
 
@@ -80,6 +77,7 @@ dsh plugin --profile web add "github:yzlin499/dsh-yzlin499-easy-plugins#path:/ds
 - 钩子：`agent/pre-step`。先 `await next()` 拿官方决策，再决定要不要往 `messages` 追加一条。
 - 「每次用户消息只跑一次」：pre-step 的 `payload.messages` 就是**本步从 inbox 认领的用户消息**；里面没有非本插件产出的消息（同一轮的后续 step、纯工具续跑）就直接跳过，steer 消息同样能被识别。
 - 「工作区门控」：工具可见性用 `ctx.tools.definitions(agent)`（agent 就是作用域键）查，**不回退全局视图**；`dsh-mcp-compat` 对非本工作区的 MCP 工具做了 `restrict`，所以别的项目看不到 `execute_tool`，也就不会调 IDE。
+- 「项目匹配」：调用时把会话工作区 `cwd` 当 `rootFolder` 传给路由；**回来后再比一次** IDE 报的 `project.path` 与 `cwd`（归一化反斜杠/大小写/尾斜杠），对不上就不注入。IDE 开着别的项目时宁可不发。
 - 「不发工具调用日志」：直接调 `definition.execute(args, exec)`（MCP 工具的 execute 就是一次 `client.callTool`），**不进** `ctx.tools.execute` 的流水线——不会在会话里留下 `tool/call` + `tool/result`，也不会触发审批弹窗。
 - 失败全部降级：任何异常只记日志、本轮不注入，绝不打断用户这一轮。
 

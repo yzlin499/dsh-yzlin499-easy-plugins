@@ -42,23 +42,9 @@ const MAX_TRACKED_SESSIONS = 500
 
 export const DEFAULTS = Object.freeze({
   enabled: true,
-  includeSelectionText: true,
-  maxSelectionChars: 2000,
   timeoutMs: 3000,
   /** 交给 IDE 路由工具的命令：工具名 + `--参数 值`。 */
   toolCommand: 'ide_get_editor_state',
-})
-
-/** 选区代码块的语言标注（够用就行，认不出就不标）。 */
-const FENCE_LANGUAGE = Object.freeze({
-  c: 'c', cc: 'cpp', cpp: 'cpp', cxx: 'cpp', h: 'cpp', hh: 'cpp', hpp: 'cpp', inl: 'cpp',
-  cs: 'csharp', csx: 'csharp',
-  py: 'python', pyi: 'python',
-  js: 'javascript', mjs: 'javascript', cjs: 'javascript', jsx: 'javascript',
-  ts: 'typescript', tsx: 'typescript',
-  go: 'go', rs: 'rust', java: 'java', kt: 'kotlin', kts: 'kotlin',
-  lua: 'lua', json: 'json', xml: 'xml', md: 'markdown', sh: 'bash', ps1: 'powershell',
-  ush: 'cpp', uc: 'cpp', hcs: 'cpp',
 })
 
 // ── 纯函数区（可单测，不依赖 ctx）───────────────────────────────────────────
@@ -71,17 +57,34 @@ const FENCE_LANGUAGE = Object.freeze({
 export function normalizeConfig(raw) {
   const base = { ...DEFAULTS }
   if (!raw || typeof raw !== 'object') return base
-  for (const key of ['enabled', 'includeSelectionText']) {
-    if (typeof raw[key] === 'boolean') base[key] = raw[key]
-  }
-  for (const key of ['maxSelectionChars', 'timeoutMs']) {
-    const value = Number(raw[key])
-    if (Number.isFinite(value) && value >= 0) base[key] = value
-  }
+  if (typeof raw.enabled === 'boolean') base.enabled = raw.enabled
+  const timeout = Number(raw.timeoutMs)
+  if (Number.isFinite(timeout) && timeout > 0) base.timeoutMs = timeout
   if (typeof raw.toolCommand === 'string' && raw.toolCommand.trim() !== '') {
     base.toolCommand = raw.toolCommand.trim()
   }
   return base
+}
+
+/**
+ * 路径归一：反斜杠转正斜杠、去尾斜杠、小写。
+ * @param {unknown} value
+ * @returns {string}
+ */
+export function normalizePath(value) {
+  return String(value == null ? '' : value).replace(/\\/g, '/').replace(/\/+$/, '').toLowerCase()
+}
+
+/**
+ * IDE 报的项目路径是否就是当前会话工作区 —— 匹配成功才注入，失败就什么都不发。
+ * @param {{project?: {path?: string}}} state - IDE 返回并解析后的 JSON。
+ * @param {string} cwd - 当前会话工作区路径。
+ * @returns {boolean}
+ */
+export function projectMatches(state, cwd) {
+  const projectPath = state?.project?.path
+  if (!projectPath || !cwd) return false
+  return normalizePath(projectPath) === normalizePath(cwd)
 }
 
 /**
@@ -122,16 +125,14 @@ export function projectParamName(definition) {
 }
 
 /**
- * 拼交给路由工具的调用参数。
+ * 拼交给路由工具的调用参数。只要「文件 + 光标/选区」，不要选中文本。
  * @param {{parameters?: object}} definition - 路由工具定义（用于发现项目路径参数名）。
- * @param {{toolCommand: string, includeSelectionText: boolean, maxSelectionChars: number}} config
+ * @param {{toolCommand: string}} config
  * @param {string} cwd - 当前会话工作区路径。
  * @returns {Record<string, unknown>}
  */
 export function buildToolArguments(definition, config, cwd) {
-  const command = `${config.toolCommand}`
-    + ` --includeSelectionText ${config.includeSelectionText ? 'true' : 'false'}`
-    + ` --maxSelectionChars ${Math.max(0, Math.floor(Number(config.maxSelectionChars) || 0))}`
+  const command = `${config.toolCommand} --includeSelectionText false`
   const pathKey = projectParamName(definition)
   return pathKey ? { command, [pathKey]: cwd } : { command }
 }
@@ -152,46 +153,28 @@ export function isInjectable(state) {
 }
 
 /**
- * 把 IDE 状态渲染成注入文本。只写模型需要的事实，不写调试字段。
+ * 渲染注入文本：一行，够用就行。
+ *
+ *   无选区：用户此刻在 IDE 状态:Source/A.cpp:621:2
+ *   有选区：用户此刻在 IDE 状态:Source/A.cpp:608:10-617:1
+ *
  * @param {{
- *   project?: {name?: string, path?: string},
- *   file?: {path?: string, projectRelativePath?: string, name?: string, dirty?: boolean},
+ *   file?: {path?: string, projectRelativePath?: string, name?: string},
  *   caret?: {line?: number, column?: number},
- *   selection?: {present?: boolean, startLine?: number, startColumn?: number, endLine?: number, endColumn?: number, chars?: number, truncated?: boolean, text?: string},
+ *   selection?: {present?: boolean, startLine?: number, startColumn?: number, endLine?: number, endColumn?: number},
  * }} state
  * @returns {string}
  */
-export function renderContextBlock(state) {
-  const project = state?.project || {}
+export function renderContextLine(state) {
   const file = state?.file || {}
   const caret = state?.caret || {}
   const selection = state?.selection || {}
-
-  const lines = []
-  lines.push('[IDE 上下文] 下面是用户此刻在 IDE 里的编辑器状态（自动附带，不是用户输入）。')
-  if (project.name || project.path) {
-    lines.push(`- 项目: ${project.name || '(未命名)'}${project.path ? ` — ${project.path}` : ''}`)
-  }
-  const relative = file.projectRelativePath || file.path || file.name || '(未知文件)'
-  lines.push(`- 文件: ${relative}${file.dirty ? '（有未保存修改）' : ''}`)
-  if (Number.isFinite(caret.line)) {
-    lines.push(`- 光标: 第 ${caret.line} 行 第 ${caret.column} 列`)
-  }
-  if (selection.present) {
-    const range = `第 ${selection.startLine} 行 ${selection.startColumn} 列 → `
-      + `第 ${selection.endLine} 行 ${selection.endColumn} 列`
-    const size = Number.isFinite(selection.chars) ? `${selection.chars} 字符` : '长度未知'
-    lines.push(`- 选区: ${range}（${size}${selection.truncated ? '，已截断' : ''}）`)
-    if (typeof selection.text === 'string' && selection.text.length > 0) {
-      const extension = String(file.name || '').split('.').pop()?.toLowerCase() || ''
-      lines.push('```' + (FENCE_LANGUAGE[extension] || ''))
-      lines.push(selection.text.replace(/\s+$/, ''))
-      lines.push('```')
-    }
-  } else {
-    lines.push('- 选区: 无（只有光标）')
-  }
-  return lines.join('\n')
+  const relative = file.projectRelativePath || file.path || file.name || ''
+  if (!relative) return ''
+  const position = selection.present
+    ? `${selection.startLine}:${selection.startColumn}-${selection.endLine}:${selection.endColumn}`
+    : `${caret.line}:${caret.column}`
+  return `用户此刻在 IDE 状态:${relative}:${position}`
 }
 
 /** 配置文件路径：<DSH_HOME>/ide-context.json。 */
@@ -308,15 +291,19 @@ export async function apply(ctx) {
       return decision
     }
     if (!isInjectable(parsed)) return decision
+    // IDE 报的项目必须就是当前会话工作区；对不上就什么都不发
+    if (!projectMatches(parsed, String(cwd))) return decision
 
     const state = stateOf(session.id)
     if (parsed.signature === state.lastSignature) return decision
+
+    const line = renderContextLine(parsed)
+    if (!line) return decision
     state.lastSignature = parsed.signature
 
-    const block = renderContextBlock(parsed)
     const message = createUserMessage({
-      content: [{ type: 'text', text: block }],
-      source: { kind: SOURCE_KIND, form: 'snapshot', sections: [{ name: SOURCE_KIND, text: block }] },
+      content: [{ type: 'text', text: line }],
+      source: { kind: SOURCE_KIND, form: 'snapshot', sections: [{ name: SOURCE_KIND, text: line }] },
     })
     const messages = Array.isArray(decision.messages) ? decision.messages : []
     return { ...decision, messages: [...messages, message] }

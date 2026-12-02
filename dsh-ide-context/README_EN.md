@@ -36,18 +36,19 @@ Prerequisites:
 
 The injected message has `source.kind = 'ide-context'` and `form = 'snapshot'` (the same mechanism as the official time-context plugin), so it rides the current request and stays in history as a snapshot.
 
-Rendered shape:
+The injected content is a single line:
 
 ```
-[IDE 上下文] 下面是用户此刻在 IDE 里的编辑器状态（自动附带，不是用户输入）。
-- 项目: JXHan — I:/Jx3YL/Product/Client/YunLiu
-- 文件: Source/JXHan/Private/Components/BeHitFeedbackComponent.cpp（有未保存修改）
-- 光标: 第 621 行 第 2 列
-- 选区: 第 608 行 10 列 → 第 617 行 1 列（261 字符）
-```cpp
-<selected code>
+用户此刻在 IDE 状态:Source/JXHan/Private/Components/BeHitFeedbackComponent.cpp:621:2
 ```
+
+With a selection it carries the range:
+
 ```
+用户此刻在 IDE 状态:Source/Demo.cs:621:2-630:7
+```
+
+No project name/path and no selected text — just file + position; the model reads the file when it needs more.
 
 ## Configuration
 
@@ -57,8 +58,6 @@ It does **not** use `ctx.settings` — DSH 0.2.x exposes no `register` there (on
 ```json
 {
   "enabled": true,
-  "includeSelectionText": true,
-  "maxSelectionChars": 2000,
   "timeoutMs": 3000,
   "toolCommand": "ide_get_editor_state"
 }
@@ -67,8 +66,6 @@ It does **not** use `ctx.settings` — DSH 0.2.x exposes no `register` there (on
 | Key | Default | Meaning |
 |---|---|---|
 | `enabled` | `true` | Master switch |
-| `includeSelectionText` | `true` | Include the selected text (off = line numbers only) |
-| `maxSelectionChars` | `2000` | Character budget for the selected text |
 | `timeoutMs` | `3000` | Per-call timeout; a timeout counts as failure (no injection) |
 | `toolCommand` | `ide_get_editor_state` | Tool name inside the router command |
 
@@ -79,6 +76,7 @@ Bad fields fall back to their defaults one by one; a missing file means defaults
 - Hook: `agent/pre-step`. It awaits `next()` for the official decision, then optionally appends one message.
 - "Once per user message": `payload.messages` is exactly the user messages this step claimed from the inbox; if it holds nothing but this plugin's own snapshots (later steps of the same turn, pure tool continuations) the hook returns immediately — and steer messages are still recognised.
 - Workspace gating: tool visibility comes from `ctx.tools.definitions(agent)` (the agent *is* the scope key), with **no global fallback**; `dsh-mcp-compat` restricts MCP tools per workspace, so other projects never see `execute_tool` and never call the IDE.
+- Project matching: the session workspace `cwd` is passed as the router's `rootFolder`, and the returned `project.path` is compared against it (backslashes, case and trailing slashes normalised). A mismatch means no injection — when the IDE has another project open, nothing is sent.
 - No tool-call log: it calls `definition.execute(args, exec)` directly (an MCP tool's execute is just one `client.callTool`), **bypassing** the `ctx.tools.execute` pipeline — so no `tool/call` + `tool/result` in the session and no approval prompts.
 - Everything degrades: any exception is logged and the turn proceeds without injection.
 

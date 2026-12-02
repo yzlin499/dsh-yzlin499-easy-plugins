@@ -8,8 +8,10 @@ import {
   hasNewUserMessage,
   isInjectable,
   normalizeConfig,
+  normalizePath,
+  projectMatches,
   projectParamName,
-  renderContextBlock,
+  renderContextLine,
 } from '../index.js'
 
 const userMessage = (kind = 'user') => ({ source: { kind } })
@@ -19,20 +21,24 @@ test('normalizeConfig 坏字段逐项回退默认值', () => {
   assert.deepEqual(normalizeConfig('nope'), { ...DEFAULTS })
   assert.deepEqual(normalizeConfig({}), { ...DEFAULTS })
 
-  const parsed = normalizeConfig({
-    enabled: false,
-    includeSelectionText: 'yes',
-    maxSelectionChars: 512,
-    timeoutMs: -1,
-    toolCommand: '  ide_get_editor_state  ',
-  })
+  const parsed = normalizeConfig({ enabled: false, timeoutMs: -1, toolCommand: '  ide_get_editor_state  ' })
   assert.equal(parsed.enabled, false)
-  assert.equal(parsed.includeSelectionText, DEFAULTS.includeSelectionText)
-  assert.equal(parsed.maxSelectionChars, 512)
   assert.equal(parsed.timeoutMs, DEFAULTS.timeoutMs)
   assert.equal(parsed.toolCommand, 'ide_get_editor_state')
 
+  assert.equal(normalizeConfig({ timeoutMs: 1500 }).timeoutMs, 1500)
   assert.equal(normalizeConfig({ toolCommand: '   ' }).toolCommand, DEFAULTS.toolCommand)
+})
+
+test('normalizePath / projectMatches 做工作区与 IDE 项目的路径匹配', () => {
+  assert.equal(normalizePath('I:\\Jx3YL\\Product\\Client\\YunLiu\\'), 'i:/jx3yl/product/client/yunliu')
+  assert.equal(normalizePath('I:/Jx3YL/Product/Client/YunLiu'), 'i:/jx3yl/product/client/yunliu')
+
+  const state = { project: { path: 'I:/Jx3YL/Product/Client/YunLiu' } }
+  assert.equal(projectMatches(state, 'I:\\Jx3YL\\Product\\Client\\YunLiu'), true)
+  assert.equal(projectMatches(state, 'D:/other'), false)
+  assert.equal(projectMatches({}, 'D:/other'), false)
+  assert.equal(projectMatches(state, ''), false)
 })
 
 test('hasNewUserMessage 只认非本插件注入的消息', () => {
@@ -72,26 +78,11 @@ test('projectParamName 从 schema 里找出项目路径参数（Rider 是 rootFo
   assert.equal(projectParamName(undefined), null)
 })
 
-test('buildToolArguments 拼出路由命令并带上项目路径', () => {
+test('buildToolArguments 只要位置，不要选中文本', () => {
   const definition = { parameters: { properties: { command: {}, rootFolder: {} } } }
-  const args = buildToolArguments(
-    definition,
-    { ...DEFAULTS, includeSelectionText: true, maxSelectionChars: 2000.7 },
-    'I:/Jx3YL/Product/Client/YunLiu',
-  )
-  assert.equal(
-    args.command,
-    'ide_get_editor_state --includeSelectionText true --maxSelectionChars 2000',
-  )
+  const args = buildToolArguments(definition, DEFAULTS, 'I:/Jx3YL/Product/Client/YunLiu')
+  assert.equal(args.command, 'ide_get_editor_state --includeSelectionText false')
   assert.equal(args.rootFolder, 'I:/Jx3YL/Product/Client/YunLiu')
-
-  const noText = buildToolArguments(
-    definition,
-    { ...DEFAULTS, includeSelectionText: false, maxSelectionChars: -5 },
-    'C:/p',
-  )
-  assert.match(noText.command, /--includeSelectionText false/)
-  assert.match(noText.command, /--maxSelectionChars 0$/)
 
   // 没有额外参数时只发命令，不硬塞 rootFolder
   const bare = buildToolArguments({ parameters: { properties: { command: {} } } }, DEFAULTS, 'C:/p')
@@ -109,39 +100,28 @@ test('isInjectable 只在调用成功且有文件与签名时成立', () => {
   assert.equal(isInjectable('nope'), false)
 })
 
-test('renderContextBlock 渲染项目/文件/光标/选区与代码块', () => {
-  const block = renderContextBlock({
-    project: { name: 'JXHan', path: 'I:/Jx3YL/Product/Client/YunLiu' },
-    file: {
-      path: 'I:/Jx3YL/Product/Client/YunLiu/Source/JXHan/Private/Components/BeHitFeedbackComponent.cpp',
-      projectRelativePath: 'Source/JXHan/Private/Components/BeHitFeedbackComponent.cpp',
-      name: 'BeHitFeedbackComponent.cpp',
-      dirty: true,
-    },
+test('renderContextLine 无选区只给光标', () => {
+  const line = renderContextLine({
+    file: { projectRelativePath: 'Source/JXHan/Private/Components/BeHitFeedbackComponent.cpp' },
     caret: { line: 621, column: 2 },
-    selection: {
-      present: true,
-      startLine: 608, startColumn: 10, endLine: 617, endColumn: 1,
-      chars: 261, truncated: true, text: 'int x = 1;\n',
-    },
-  })
-
-  assert.match(block, /\[IDE 上下文\]/)
-  assert.match(block, /项目: JXHan — I:\/Jx3YL\/Product\/Client\/YunLiu/)
-  assert.match(block, /文件: Source\/JXHan\/Private\/Components\/BeHitFeedbackComponent\.cpp（有未保存修改）/)
-  assert.match(block, /光标: 第 621 行 第 2 列/)
-  assert.match(block, /选区: 第 608 行 10 列 → 第 617 行 1 列（261 字符，已截断）/)
-  assert.match(block, /```cpp\nint x = 1;\n```/)
-})
-
-test('renderContextBlock 无选区时只写光标', () => {
-  const block = renderContextBlock({
-    project: { name: 'P', path: 'C:/p' },
-    file: { name: 'Program.cs', projectRelativePath: 'Program.cs', dirty: false },
-    caret: { line: 3, column: 1 },
     selection: { present: false },
   })
-  assert.match(block, /选区: 无（只有光标）/)
-  assert.doesNotMatch(block, /```/)
-  assert.doesNotMatch(block, /未保存修改/)
+  assert.equal(
+    line,
+    '用户此刻在 IDE 状态:Source/JXHan/Private/Components/BeHitFeedbackComponent.cpp:621:2',
+  )
+})
+
+test('renderContextLine 有选区给起止行列', () => {
+  const line = renderContextLine({
+    file: { projectRelativePath: 'Source/Demo.cs' },
+    caret: { line: 630, column: 7 },
+    selection: { present: true, startLine: 621, startColumn: 2, endLine: 630, endColumn: 7 },
+  })
+  assert.equal(line, '用户此刻在 IDE 状态:Source/Demo.cs:621:2-630:7')
+})
+
+test('renderContextLine 没有文件时返回空串（不注入）', () => {
+  assert.equal(renderContextLine({ file: {}, caret: { line: 1, column: 1 } }), '')
+  assert.equal(renderContextLine(null), '')
 })

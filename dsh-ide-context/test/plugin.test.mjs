@@ -4,6 +4,8 @@ import test from 'node:test'
 // 依赖注入式的集成测试：不启动 DSH，只验证「钩子 → 门控 → 调用 → 去重 → 注入」这条链路。
 import { apply } from '../index.js'
 
+const CWD = 'I:/Jx3YL/Product/Client/YunLiu'
+
 /** 造一个只实现本插件所需成员的假 ctx。 */
 function makeCtx(definitions) {
   const handlers = {}
@@ -18,7 +20,7 @@ function makeCtx(definitions) {
         text: JSON.stringify({
           ok: true,
           ide: 'JetBrains 2026.2.1',
-          project: { name: 'JXHan', path: 'C:/proj' },
+          project: { name: 'JXHan', path: CWD },
           file: { name: 'A.cpp', projectRelativePath: 'Source/A.cpp', dirty: false },
           caret: { line: 7, column: 3 },
           selection: { present: false },
@@ -48,10 +50,7 @@ function makeCtx(definitions) {
   return { ctx, handlers, effects, calls, definition }
 }
 
-const makeSession = (cwd = 'C:/proj') => ({
-  header: { cwd },
-  id: 'session-test',
-})
+const makeSession = (cwd = CWD) => ({ header: { cwd }, id: 'session-test' })
 
 const userStep = (session, extra = {}) => ({
   agent: { session },
@@ -74,7 +73,7 @@ const executeToolDefinition = {
   parameters: { properties: { command: {}, rootFolder: {} } },
 }
 
-test('有路由工具 + 用户消息 + 状态变化 → 注入一次；后续 step 不再取；签名没变不注入', async () => {
+test('有路由工具 + 用户消息 + 状态变化 → 注入一行；后续 step 不再取；签名没变不注入', async () => {
   const { ctx, handlers, calls } = makeCtx([executeToolDefinition])
   await apply(ctx)
   const step = handlers['agent/pre-step']
@@ -83,7 +82,7 @@ test('有路由工具 + 用户消息 + 状态变化 → 注入一次；后续 st
   const first = await step(userStep(session), accept)
   assert.equal(calls.length, 1, '第一条用户消息应触发一次路由调用')
   assert.equal(first.messages.length, 1, '应注入一条上下文')
-  assert.match(first.messages[0].content[0].text, /Source\/A\.cpp/)
+  assert.equal(first.messages[0].content[0].text, '用户此刻在 IDE 状态:Source/A.cpp:7:3')
   assert.equal(first.messages[0].source.kind, 'ide-context')
   assert.equal(first.messages[0].source.form, 'snapshot')
 
@@ -94,7 +93,12 @@ test('有路由工具 + 用户消息 + 状态变化 → 注入一次；后续 st
 
   // 新用户消息，但签名没变 → 调用一次，不注入
   executeToolDefinition.execute = async () => ({
-    content: [{ type: 'text', text: JSON.stringify({ ok: true, file: { name: 'A.cpp' }, signature: 'sig-1' }) }],
+    content: [{
+      type: 'text',
+      text: JSON.stringify({
+        ok: true, project: { path: CWD }, file: { name: 'A.cpp' }, signature: 'sig-1',
+      }),
+    }],
   })
   const third = await step(userStep(session, { turn: 2, step: 1 }), accept)
   assert.equal(third.messages.length, 0, '签名相同不应重复注入')
@@ -106,6 +110,27 @@ test('当前工作区没有 execute_tool → 完全不调用 IDE', async () => {
   const step = handlers['agent/pre-step']
   const out = await step(userStep(makeSession()), accept)
   assert.equal(calls.length, 0)
+  assert.equal(out.messages.length, 0)
+})
+
+test('IDE 报的项目与会话工作区对不上 → 不注入', async () => {
+  const { ctx, handlers } = makeCtx([executeToolDefinition])
+  await apply(ctx)
+  const step = handlers['agent/pre-step']
+  executeToolDefinition.execute = async () => ({
+    content: [{
+      type: 'text',
+      text: JSON.stringify({
+        ok: true,
+        project: { path: 'D:/somewhere/else' },
+        file: { name: 'A.cpp', projectRelativePath: 'Source/A.cpp' },
+        caret: { line: 1, column: 1 },
+        selection: { present: false },
+        signature: 'sig-x',
+      }),
+    }],
+  })
+  const out = await step(userStep(makeSession()), accept)
   assert.equal(out.messages.length, 0)
 })
 
@@ -132,7 +157,7 @@ test('没有工作区 cwd、没有用户消息、决策 reject 时都直接放�
   assert.equal(calls.length, 0)
   assert.equal(noCwd.messages.length, 0)
 
-  const noUser = await step(laterStep(makeSession('C:/proj')), accept)
+  const noUser = await step(laterStep(makeSession()), accept)
   assert.equal(calls.length, 0)
   assert.equal(noUser.messages.length, 0)
 
