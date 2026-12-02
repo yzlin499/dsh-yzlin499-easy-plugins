@@ -1,0 +1,80 @@
+# dsh-ide-context
+
+Every time you send a message, this plugin attaches **the IDE's current editor state** — active file, caret position, selection range, selected code — to that turn. No copy-paste.
+
+It injects only when **both** conditions hold: the current workspace exposes the IDE's `execute_tool` router, and **that call succeeds**. No IDE plugin, no MCP config, IDE closed, no active editor — it stays silent.
+
+## Why
+
+"What am I looking at right now" is exactly what the official MCP server cannot answer: it can read and open files, but it has **no caret and no selection**. So a channel into the IDE is needed:
+
+- [ide-mcp-tools](../ide-mcp-tools/README_EN.md) (the JetBrains plugin in this repo) adds `ide_get_editor_state` to the IDE's built-in MCP Server;
+- in **router mode** (`VIA_ROUTER`) the IDE MCP Server dispatches every tool through `execute_tool`;
+- this plugin calls that router on **every user message**, then decides whether the state is worth injecting.
+
+## Install
+
+```powershell
+dsh plugin --profile web add "github:yzlin499/dsh-yzlin499-easy-plugins#path:/dsh-ide-context"
+```
+
+Restart DSH Web afterwards. Uninstall: `dsh plugin --profile web remove dsh-ide-context`.
+
+Prerequisites:
+
+1. The IDE has `ide-mcp-tools` (or any plugin exposing the `execute_tool` router plus `ide_get_editor_state`);
+2. The IDE MCP Server is enabled and the current project has an MCP config (e.g. `.mcp.json`), so DSH's `dsh-mcp-compat` mounts `mcp__<server>__execute_tool`.
+
+## Behaviour
+
+| When | What happens |
+|---|---|
+| Every **user** message (steer included) | Look for a visible `*__execute_tool` tool; none → do nothing |
+| Found | Call `ide_get_editor_state --includeSelectionText … --maxSelectionChars …` through the router, with the session workspace `cwd` as the project path |
+| Call fails / times out / no active editor | No injection |
+| Call succeeds | Compare the returned `signature` with the last injected one: equal → no injection; different → append one context message |
+
+The injected message has `source.kind = 'ide-context'` and `form = 'snapshot'` (the same mechanism as the official time-context plugin), so it rides the current request and stays in history as a snapshot.
+
+Rendered shape:
+
+```
+[IDE 上下文] 下面是用户此刻在 IDE 里的编辑器状态（自动附带，不是用户输入）。
+- 项目: JXHan — I:/Jx3YL/Product/Client/YunLiu
+- 文件: Source/JXHan/Private/Components/BeHitFeedbackComponent.cpp（有未保存修改）
+- 光标: 第 621 行 第 2 列
+- 选区: 第 608 行 10 列 → 第 617 行 1 列（261 字符）
+```cpp
+<selected code>
+```
+```
+
+## Configuration
+
+Settings namespace `dsh-ide-context`:
+
+| Key | Default | Meaning |
+|---|---|---|
+| `enabled` | `true` | Master switch |
+| `includeSelectionText` | `true` | Include the selected text (off = line numbers only) |
+| `maxSelectionChars` | `2000` | Character budget for the selected text |
+| `timeoutMs` | `3000` | Per-call timeout; a timeout counts as failure (no injection) |
+| `toolCommand` | `ide_get_editor_state` | Tool name inside the router command |
+
+## How it works
+
+- Hook: `agent/pre-step`. It awaits `next()` for the official decision, then optionally appends one message.
+- "Once per user message": it scans backwards for the newest `user/message` not produced by this plugin and compares its `seq` with the last handled one — later steps of the same turn skip the fetch, and steer messages are still recognised.
+- Workspace gating: tool visibility comes from `ctx.tools.definitions(agent)` (the agent *is* the scope key), with **no global fallback**; `dsh-mcp-compat` restricts MCP tools per workspace, so other projects never see `execute_tool` and never call the IDE.
+- No tool-call log: it calls `definition.execute(args, exec)` directly (an MCP tool's execute is just one `client.callTool`), **bypassing** the `ctx.tools.execute` pipeline — so no `tool/call` + `tool/result` in the session and no approval prompts.
+- Everything degrades: any exception is logged and the turn proceeds without injection.
+
+## Known limits
+
+- Dedup state is in memory: after a DSH restart the first user message injects once, then signature dedup resumes. That is intentional — the model does need one fresh reading after a restart.
+- Only injects when there is an active text editor; images and settings pages are skipped.
+- The router's project-path parameter name is read from its own schema (`rootFolder` in Rider, `projectPath` in vanilla IDEs), never hardcoded.
+
+## License
+
+MIT

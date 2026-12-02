@@ -36,6 +36,16 @@ import kotlin.coroutines.cancellation.CancellationException
 @Suppress("unused", "FunctionName")
 class IdeToolsToolset : McpToolset {
 
+    /**
+     * IDE 设置里的 MCP 工具过滤器有三种模式：DIRECT / VIA_ROUTER / DIRECT_WITH_ROUTER_ENABLED。
+     * VIA_ROUTER 下，`tools/list` 只暴露“路由工具”和 [alwaysIncluded] 的工具集，
+     * 于是默认（experimental）的工具集只能通过 `execute_tool` 命令串调用，不会出现在工具列表里。
+     * 这里显式声明“稳定 + 始终纳入”，让这两个工具在路由模式下也能被直接看到 / 直接调用。
+     */
+    override fun isExperimental(): Boolean = false
+
+    override fun alwaysIncluded(): Boolean = true
+
     @McpTool
     @McpDescription(
         """

@@ -19,6 +19,7 @@
 | `dsh-context-optimize` | 「上下文优化」会话模式（继承官方 `standard`）：压缩后端换成卡片折叠 + 折叠准入，主 agent 得到 `fold_context` / `ask_folded` / `expand_folded`，侧边栏一页「上下文大纲」 | `dsh plugin --profile web add "github:yzlin499/dsh-yzlin499-easy-plugins#path:/dsh-context-optimize"` |
 | `dsh-drop-intake` | 拖放探针：抓出从其它 app 拖进 DSH 时浏览器实际交出的全部内容（types / 文件 / 目录 entry / 字符串负载），复制成 JSON | `dsh plugin --profile web add "github:yzlin499/dsh-yzlin499-easy-plugins#path:/dsh-drop-intake"` |
 | `dsh-xiezuo` | WPS 协作桥接：走 DevTools 协议只读读取会话列表与聊天记录（`xiezuo_chats` / `xiezuo_messages` / `xiezuo_status`） | `dsh plugin --profile web add "github:yzlin499/dsh-yzlin499-easy-plugins#path:/dsh-xiezuo"` |
+| `dsh-ide-context` | IDE 上下文注入：每次发消息时经 IDE 的 `execute_tool` 路由取编辑器状态，`signature` 变了才注入（需要 IDE 侧装 `ide-mcp-tools` 且当前项目配了 MCP） | `dsh plugin --profile web add "github:yzlin499/dsh-yzlin499-easy-plugins#path:/dsh-ide-context"` |
 
 > 各插件的具体用法见插件自身的 `README.md` / `README_EN.md`，不在这里重复。
 > 已下线的插件（工作区自动审批、Everything 文件搜索、插件管理器）见根 [README.md](../README.md)「已下线」。
@@ -48,6 +49,7 @@ dsh plugin --profile web remove dsh-ark-quota-guard
 dsh plugin --profile web remove dsh-trajectory-edit
 dsh plugin --profile web remove dsh-drop-intake
 dsh plugin --profile web remove dsh-xiezuo
+dsh plugin --profile web remove dsh-ide-context
 ```
 
 ## IDE 侧插件（JetBrains）

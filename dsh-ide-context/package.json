@@ -1,0 +1,33 @@
+{
+  "name": "dsh-ide-context",
+  "version": "0.1.0",
+  "description": "Inject the IDE's current editor state (active file, caret, selection) into a DSH turn — only when the current workspace exposes the IDE MCP execute_tool router and the state actually changed since the last injection.",
+  "type": "module",
+  "main": "index.js",
+  "exports": {
+    ".": "./index.js",
+    "./package.json": "./package.json"
+  },
+  "scripts": {
+    "test": "node --test \"test/*.test.mjs\""
+  },
+  "dsh": {
+    "bundle": {
+      "patch": "./cordis.patch.yml"
+    }
+  },
+  "keywords": [
+    "dsh",
+    "deepseek-harness",
+    "dsh-plugin",
+    "ide",
+    "rider",
+    "jetbrains",
+    "mcp",
+    "editor-context"
+  ],
+  "engines": {
+    "node": ">=20"
+  },
+  "license": "MIT"
+}

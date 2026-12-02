@@ -1,0 +1,80 @@
+# dsh-ide-context
+
+每次你发消息时，把 **IDE 里此刻的编辑器状态**（活动文件、光标行号、选区范围、选中的代码）自动带进这一轮请求——不用复制粘贴。
+
+只在两种条件同时满足时才注入：**当前工作区的工具里有 IDE 的 `execute_tool` 路由工具**，且**这次调用成功**。没装 IDE 插件、没配 MCP、IDE 没开、没有活动编辑器——都安静跳过。
+
+## 它解决什么
+
+「让 agent 知道我在看哪段代码」这件事，官方 MCP 拿不到：MCP 能读文件、能开文件，但**没有光标和选区**。所以需要一个连到 IDE 的通道：
+
+- [ide-mcp-tools](../ide-mcp-tools/README.md)（本仓库的 JetBrains 插件）给 IDE 内置 MCP Server 补了 `ide_get_editor_state`；
+- IDE 的 MCP Server 在**路由模式**（`VIA_ROUTER`）下用 `execute_tool` 统一派发这些工具；
+- 本插件在**每次用户消息**时调用这条路由，拿到状态并决定要不要注入。
+
+## 安装
+
+```powershell
+dsh plugin --profile web add "github:yzlin499/dsh-yzlin499-easy-plugins#path:/dsh-ide-context"
+```
+
+装完**重启 DSH Web**。卸载：`dsh plugin --profile web remove dsh-ide-context`。
+
+前置条件：
+
+1. IDE 里装了 `ide-mcp-tools`（或任何提供 `execute_tool` 路由 + `ide_get_editor_state` 工具的插件）；
+2. 该 IDE 的 MCP Server 已启用，且当前项目配了 MCP（例如 `.mcp.json`）——这样 DSH 的 `dsh-mcp-compat` 才会挂载出 `mcp__<server>__execute_tool`。
+
+## 行为
+
+| 时机 | 动作 |
+|---|---|
+| 每次**用户**发消息（含 steer） | 查当前 agent 可见工具里有没有 `*__execute_tool`；没有 → 什么都不做 |
+| 有 | 用 `execute_tool` 调 `ide_get_editor_state --includeSelectionText … --maxSelectionChars …`，项目路径取会话工作区的 `cwd` |
+| 调用失败/超时/无活动编辑器 | 不注入 |
+| 成功 | 拿返回 JSON 里的 `signature` 和**上次注入的**比：相同 → 不注入；不同 → 追加一条上下文消息 |
+
+注入的是一条 `source.kind = 'ide-context'`、`form = 'snapshot'` 的 user 消息（和官方 time-context 插件同一套机制），所以它随本轮请求进入模型，也作为快照留在会话历史里。
+
+注入内容长这样：
+
+```
+[IDE 上下文] 下面是用户此刻在 IDE 里的编辑器状态（自动附带，不是用户输入）。
+- 项目: JXHan — I:/Jx3YL/Product/Client/YunLiu
+- 文件: Source/JXHan/Private/Components/BeHitFeedbackComponent.cpp（有未保存修改）
+- 光标: 第 621 行 第 2 列
+- 选区: 第 608 行 10 列 → 第 617 行 1 列（261 字符）
+```cpp
+<选中的代码>
+```
+```
+
+## 配置
+
+设置命名空间 `dsh-ide-context`：
+
+| 键 | 默认 | 说明 |
+|---|---|---|
+| `enabled` | `true` | 总开关 |
+| `includeSelectionText` | `true` | 是否带选中文本（关掉只带行号） |
+| `maxSelectionChars` | `2000` | 选中文本字符上限（IDE 侧再按自己的上限截断） |
+| `timeoutMs` | `3000` | 单次路由调用超时；超时按失败处理（不注入） |
+| `toolCommand` | `ide_get_editor_state` | 路由命令里的工具名 |
+
+## 工作原理（实现要点）
+
+- 钩子：`agent/pre-step`。先 `await next()` 拿官方决策，再决定要不要往 `messages` 追加一条。
+- 「每次用户消息只跑一次」：从会话尾部向前找最近一条非本插件产出的 `user/message` 的 `seq`，与上次处理过的相同就跳过——所以同一轮的后续 step 不会重复取状态，steer 消息也能被识别。
+- 「工作区门控」：工具可见性用 `ctx.tools.definitions(agent)`（agent 就是作用域键）查，**不回退全局视图**；`dsh-mcp-compat` 对非本工作区的 MCP 工具做了 `restrict`，所以别的项目看不到 `execute_tool`，也就不会调 IDE。
+- 「不发工具调用日志」：直接调 `definition.execute(args, exec)`（MCP 工具的 execute 就是一次 `client.callTool`），**不进** `ctx.tools.execute` 的流水线——不会在会话里留下 `tool/call` + `tool/result`，也不会触发审批弹窗。
+- 失败全部降级：任何异常只记日志、本轮不注入，绝不打断用户这一轮。
+
+## 已知限制
+
+- 去重状态只存在内存里：**重启 DSH 后第一次用户消息会注入一次**（之后按 signature 去重）。这是有意的：重启后模型确实需要重新知道一次编辑器状态。
+- 只在「有活动文本编辑器」时注入；打开的是图片/设置页时跳过。
+- 路由工具的入参名是从它自己的 schema 里读的（Rider 是 `rootFolder`，原生 IDE 是 `projectPath`），不写死。
+
+## License
+
+MIT
