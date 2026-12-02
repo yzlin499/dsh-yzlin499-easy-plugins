@@ -51,7 +51,19 @@ dsh plugin --profile web add "github:yzlin499/dsh-yzlin499-easy-plugins#path:/ds
 
 ## 配置
 
-设置命名空间 `dsh-ide-context`：
+配置文件：`<DSH_HOME>/ide-context.json`（默认 `~/.dsh/ide-context.json`），改完重载插件生效。
+**不用** `ctx.settings`——DSH 0.2.x 的 settings 服务没有 `register`（只有 describe/update/replace/mutate），
+与 `dsh-win-notify` / `dsh-mcp-compat` 一样直接落 JSON 文件。
+
+```json
+{
+  "enabled": true,
+  "includeSelectionText": true,
+  "maxSelectionChars": 2000,
+  "timeoutMs": 3000,
+  "toolCommand": "ide_get_editor_state"
+}
+```
 
 | 键 | 默认 | 说明 |
 |---|---|---|
@@ -61,19 +73,22 @@ dsh plugin --profile web add "github:yzlin499/dsh-yzlin499-easy-plugins#path:/ds
 | `timeoutMs` | `3000` | 单次路由调用超时；超时按失败处理（不注入） |
 | `toolCommand` | `ide_get_editor_state` | 路由命令里的工具名 |
 
+坏字段逐项回退默认值；文件不存在就用默认值。
+
 ## 工作原理（实现要点）
 
 - 钩子：`agent/pre-step`。先 `await next()` 拿官方决策，再决定要不要往 `messages` 追加一条。
-- 「每次用户消息只跑一次」：从会话尾部向前找最近一条非本插件产出的 `user/message` 的 `seq`，与上次处理过的相同就跳过——所以同一轮的后续 step 不会重复取状态，steer 消息也能被识别。
+- 「每次用户消息只跑一次」：pre-step 的 `payload.messages` 就是**本步从 inbox 认领的用户消息**；里面没有非本插件产出的消息（同一轮的后续 step、纯工具续跑）就直接跳过，steer 消息同样能被识别。
 - 「工作区门控」：工具可见性用 `ctx.tools.definitions(agent)`（agent 就是作用域键）查，**不回退全局视图**；`dsh-mcp-compat` 对非本工作区的 MCP 工具做了 `restrict`，所以别的项目看不到 `execute_tool`，也就不会调 IDE。
 - 「不发工具调用日志」：直接调 `definition.execute(args, exec)`（MCP 工具的 execute 就是一次 `client.callTool`），**不进** `ctx.tools.execute` 的流水线——不会在会话里留下 `tool/call` + `tool/result`，也不会触发审批弹窗。
 - 失败全部降级：任何异常只记日志、本轮不注入，绝不打断用户这一轮。
 
 ## 已知限制
 
-- 去重状态只存在内存里：**重启 DSH 后第一次用户消息会注入一次**（之后按 signature 去重）。这是有意的：重启后模型确实需要重新知道一次编辑器状态。
+- 去重状态只存在内存里：**重载插件 / 重启 DSH 后第一次用户消息会注入一次**（之后按 signature 去重）。这是有意的：重启后模型确实需要重新知道一次编辑器状态。
 - 只在「有活动文本编辑器」时注入；打开的是图片/设置页时跳过。
 - 路由工具的入参名是从它自己的 schema 里读的（Rider 是 `rootFolder`，原生 IDE 是 `projectPath`），不写死。
+- MCP 连接本身失效时（例如 IDE 重启后 streamable-http 会话过期）调用会失败，此时**不注入**——需要重连 MCP（`mcp_reconnect` 或重载 `dsh-mcp-compat`）。
 
 ## License
 

@@ -16,15 +16,22 @@
 // 注入形态：`agent/pre-step` 里往本轮 messages 追加一条 source.kind='ide-context'、
 // form='snapshot' 的 user 消息（与官方 time-context 插件同一套机制），所以它会随本轮
 // 请求进入模型、并作为持久快照留在会话历史里。
+//
+// 配置：<DSH_HOME>/ide-context.json（默认 ~/.dsh/ide-context.json）。**不用**
+// `ctx.settings` —— DSH 0.2.x 的 settings 服务没有 `register`（只有 describe/update/
+// replace/mutate），与 dsh-win-notify / dsh-mcp-compat 一样直接落 JSON 文件。
 // ═══════════════════════════════════════════════════════════════════════════
+
+import { readFileSync } from 'node:fs'
+import { homedir } from 'node:os'
+import { join } from 'node:path'
 
 export const name = 'ide-context'
 
-// agents：拿 agent.session（工作区 cwd / 事件历史）；tools：查当前 agent 可见的工具；
-// settings/loader：配置项与按需 import 官方模块（bundle 源目录里裸 import 会解析失败）。
-export const inject = ['agents', 'tools', 'settings', 'loader']
+// agents：拿 agent.session（工作区 cwd）；tools：查当前 agent 可见的工具；
+// loader：按需 import 官方模块（bundle 源目录里裸 import 会解析失败）。
+export const inject = ['agents', 'tools', 'loader']
 
-const NS = 'dsh-ide-context'
 const SOURCE_KIND = 'ide-context'
 
 /** 认「IDE 的路由工具」：`execute_tool` 或 MCP 限定名 `mcp__<server>__execute_tool`。 */
@@ -32,9 +39,6 @@ const EXECUTE_TOOL_RE = /(^|__)execute_tool$/
 
 /** 注入态 Map 的上限（按 session 去重，防止长跑进程无限增长）。 */
 const MAX_TRACKED_SESSIONS = 500
-
-/** 倒序扫描 user/message 的最大步数，避免超长会话里每步全量回溯。 */
-const MAX_SCAN_EVENTS = 5000
 
 export const DEFAULTS = Object.freeze({
   enabled: true,
@@ -58,6 +62,39 @@ const FENCE_LANGUAGE = Object.freeze({
 })
 
 // ── 纯函数区（可单测，不依赖 ctx）───────────────────────────────────────────
+
+/**
+ * 把磁盘上的配置归一成合法配置：坏字段逐项回退默认值。
+ * @param {unknown} raw - 解析后的 JSON。
+ * @returns {typeof DEFAULTS}
+ */
+export function normalizeConfig(raw) {
+  const base = { ...DEFAULTS }
+  if (!raw || typeof raw !== 'object') return base
+  for (const key of ['enabled', 'includeSelectionText']) {
+    if (typeof raw[key] === 'boolean') base[key] = raw[key]
+  }
+  for (const key of ['maxSelectionChars', 'timeoutMs']) {
+    const value = Number(raw[key])
+    if (Number.isFinite(value) && value >= 0) base[key] = value
+  }
+  if (typeof raw.toolCommand === 'string' && raw.toolCommand.trim() !== '') {
+    base.toolCommand = raw.toolCommand.trim()
+  }
+  return base
+}
+
+/**
+ * 本步是否由「新的用户消息」触发：pre-step 的 `messages` 是本步从 inbox 认领的
+ * 用户消息；只要里面有一条不是本插件自己注入的，就说明用户刚发了东西。
+ * @param {readonly {source?: {kind?: string}}[] | null | undefined} messages
+ * @param {string} [ownKind] - 本插件的 source.kind。
+ * @returns {boolean}
+ */
+export function hasNewUserMessage(messages, ownKind = SOURCE_KIND) {
+  if (!Array.isArray(messages) || messages.length === 0) return false
+  return messages.some((message) => !(message && message.source && message.source.kind === ownKind))
+}
 
 /**
  * 在一组工具定义里挑出 IDE 的路由工具。
@@ -97,26 +134,6 @@ export function buildToolArguments(definition, config, cwd) {
     + ` --maxSelectionChars ${Math.max(0, Math.floor(Number(config.maxSelectionChars) || 0))}`
   const pathKey = projectParamName(definition)
   return pathKey ? { command, [pathKey]: cwd } : { command }
-}
-
-/**
- * 从会话尾部向前找「最近一条用户消息」的 seq；跳过本插件自己注入的消息。
- * @param {{seq: number, eventAt: (seq: number) => {type?: string, data?: {source?: {kind?: string}}} | undefined}} session
- * @param {string} [ownKind] - 本插件的 source.kind。
- * @returns {number | null}
- */
-export function latestUserMessageSeq(session, ownKind = SOURCE_KIND) {
-  if (!session || typeof session.eventAt !== 'function' || typeof session.seq !== 'number') return null
-  const start = session.seq - 1
-  const floor = Math.max(-1, start - MAX_SCAN_EVENTS)
-  for (let seq = start; seq > floor; seq -= 1) {
-    const event = session.eventAt(seq)
-    if (!event || event.type !== 'user/message') continue
-    const source = event.data && event.data.source
-    if (source && source.kind === ownKind) continue
-    return seq
-  }
-  return null
 }
 
 /**
@@ -177,6 +194,11 @@ export function renderContextBlock(state) {
   return lines.join('\n')
 }
 
+/** 配置文件路径：<DSH_HOME>/ide-context.json。 */
+export function configFile() {
+  return join(process.env.DSH_HOME || join(homedir(), '.dsh'), 'ide-context.json')
+}
+
 // ── 插件主体 ────────────────────────────────────────────────────────────────
 
 /**
@@ -187,27 +209,14 @@ export function renderContextBlock(state) {
 export async function apply(ctx) {
   const log = (...args) => console.log('[ide-context]', ...args)
 
-  let settings
+  let config = { ...DEFAULTS }
   try {
-    const mod = await ctx.loader.import('@deepseek-ai/schemastery')
-    const z = mod && mod.default ? mod.default : mod
-    settings = ctx.settings.register(NS, z.object({
-      enabled: z.boolean().default(DEFAULTS.enabled),
-      includeSelectionText: z.boolean().default(DEFAULTS.includeSelectionText),
-      maxSelectionChars: z.number().default(DEFAULTS.maxSelectionChars),
-      timeoutMs: z.number().default(DEFAULTS.timeoutMs),
-      toolCommand: z.string().default(DEFAULTS.toolCommand),
-    }))
+    config = normalizeConfig(JSON.parse(readFileSync(configFile(), 'utf8')))
+    log('配置:', configFile())
   } catch (error) {
-    log('settings 注册失败，回退默认配置:', String((error && error.message) || error))
-  }
-
-  const readConfig = () => {
-    let value = null
-    if (settings) {
-      try { value = settings.get() } catch {}
+    if (error && error.code !== 'ENOENT') {
+      log('读取配置失败，使用默认值:', String((error && error.message) || error))
     }
-    return { ...DEFAULTS, ...(value && typeof value === 'object' ? value : {}) }
   }
 
   let createUserMessage
@@ -223,14 +232,14 @@ export async function apply(ctx) {
     return
   }
 
-  /** 每个会话记住：最近处理过的用户消息 seq + 最近注入的 signature。 */
+  /** 每个会话记住最近注入的 signature（去重）。 */
   const sessionState = new Map()
 
   const stateOf = (sessionId) => {
     const key = String(sessionId)
     let entry = sessionState.get(key)
     if (entry === undefined) {
-      entry = { lastUserSeq: null, lastSignature: null }
+      entry = { lastSignature: null }
       sessionState.set(key, entry)
       if (sessionState.size > MAX_TRACKED_SESSIONS) {
         const oldest = sessionState.keys().next().value
@@ -273,6 +282,8 @@ export async function apply(ctx) {
   /** 一次用户消息只跑一次：取状态 → 变了才注入。 */
   const injectOnce = async (payload, decision) => {
     if (!decision || decision.kind === 'reject') return decision
+    if (!config.enabled) return decision
+    if (!hasNewUserMessage(payload.messages)) return decision
     const signal = payload.signal
     if (signal && signal.aborted) return decision
 
@@ -280,17 +291,8 @@ export async function apply(ctx) {
     const session = agent && agent.session
     if (!session) return decision
 
-    const config = readConfig()
-    if (!config.enabled) return decision
-
     const cwd = session.header && session.header.cwd
     if (!cwd) return decision
-
-    const latestSeq = latestUserMessageSeq(session, SOURCE_KIND)
-    if (latestSeq === null) return decision
-    const state = stateOf(session.id)
-    if (state.lastUserSeq === latestSeq) return decision
-    state.lastUserSeq = latestSeq
 
     const definition = findExecuteTool(definitionsFor(agent))
     if (!definition) return decision
@@ -306,6 +308,8 @@ export async function apply(ctx) {
       return decision
     }
     if (!isInjectable(parsed)) return decision
+
+    const state = stateOf(session.id)
     if (parsed.signature === state.lastSignature) return decision
     state.lastSignature = parsed.signature
 

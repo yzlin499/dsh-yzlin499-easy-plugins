@@ -25,7 +25,7 @@
 | `dsh-context-optimize` | 0.6.0 | 「上下文优化」会话模式（preset，继承官方 `standard`）：压缩后端换成卡片折叠 + 折叠准入，主 agent 得到 `fold_context` / `ask_folded` / `expand_folded` 三个工具（归档 = 内存 + `storages/context-optimize/spans` 磁盘索引，按 `exec.agent` 隔离，`render` 把原文真的交给模型）；卡片 v2 带「结论 + 逐字证据 + 真 token 预算」；约束账本挂在系统提示词里且永不自动作废；`/fold-tree` 主动折叠并派新 agent 诊断整棵折叠树；侧边栏一页「上下文大纲」（先判断当前模式，非优化模式只显示模式名；数据来自 Host 的 `/context-optimize/outline`） | 是 | 是 |
 | `dsh-drop-intake` | 0.1.0 | 拖放探针：在 `document` 捕获阶段旁挂监听，抓出「从微信 / QQ / 飞书 / UE 拖进 DSH 时浏览器实际交出的东西」（types / items / 文件 / 目录 entry / 字符串负载 / 落点），面板一键复制 JSON。官方只认 `Files` 与 `application/x-dsh-file`，其余负载从此可见 | 是（纯 DOM，不用 React） | 是 |
 | `dsh-xiezuo` | 0.1.0 | WPS 协作桥接：走 DevTools 协议（`--remote-debugging-port=9333`）只读读取协作的会话列表与聊天记录，提供 `xiezuo_chats` / `xiezuo_messages` / `xiezuo_status` 三个工具。协作的拖放只给 Chromium 内部格式（`DragContext` / `DragImageBits`），CDP 是唯一可行通道 | 否（Host 侧工具） | 是 + 实机端到端 |
-| `dsh-ide-context` | 0.1.0 | IDE 上下文注入：`agent/pre-step` 里按「最近一条用户消息」触发，用当前 agent 可见的 `*__execute_tool` 路由工具取 IDE 状态，`signature` 变了才追加一条 `form: snapshot` 的 user 消息；工作区没有该路由工具或调用失败就跳过 | 否（Host 侧工具） | 是 |
+| `dsh-ide-context` | 0.1.0 | IDE 上下文注入：`agent/pre-step` 里看本步认领的用户消息（`payload.messages`），用当前 agent 可见的 `*__execute_tool` 路由工具取 IDE 状态，`signature` 变了才追加一条 `form: snapshot` 的 user 消息；工作区没有该路由工具或调用失败就跳过。配置走 `<DSH_HOME>/ide-context.json`（不用 `ctx.settings.register`，DSH 0.2.x 没有） | 否（Host 侧工具） | 是 |
 
 ### IDE 侧插件（JetBrains，不是 DSH 包）
 

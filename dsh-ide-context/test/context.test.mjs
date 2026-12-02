@@ -5,28 +5,52 @@ import {
   DEFAULTS,
   buildToolArguments,
   findExecuteTool,
+  hasNewUserMessage,
   isInjectable,
-  latestUserMessageSeq,
+  normalizeConfig,
   projectParamName,
   renderContextBlock,
 } from '../index.js'
 
-/** 造一个只实现 latestUserMessageSeq 需要的两个成员的假 session。 */
-function fakeSession(events) {
-  return {
-    seq: events.length,
-    eventAt: (seq) => events[seq],
-  }
-}
+const userMessage = (kind = 'user') => ({ source: { kind } })
 
-const userEvent = (kind = 'user') => ({ type: 'user/message', data: { source: { kind } } })
-const otherEvent = (type = 'assistant/message') => ({ type, data: {} })
+test('normalizeConfig 坏字段逐项回退默认值', () => {
+  assert.deepEqual(normalizeConfig(null), { ...DEFAULTS })
+  assert.deepEqual(normalizeConfig('nope'), { ...DEFAULTS })
+  assert.deepEqual(normalizeConfig({}), { ...DEFAULTS })
+
+  const parsed = normalizeConfig({
+    enabled: false,
+    includeSelectionText: 'yes',
+    maxSelectionChars: 512,
+    timeoutMs: -1,
+    toolCommand: '  ide_get_editor_state  ',
+  })
+  assert.equal(parsed.enabled, false)
+  assert.equal(parsed.includeSelectionText, DEFAULTS.includeSelectionText)
+  assert.equal(parsed.maxSelectionChars, 512)
+  assert.equal(parsed.timeoutMs, DEFAULTS.timeoutMs)
+  assert.equal(parsed.toolCommand, 'ide_get_editor_state')
+
+  assert.equal(normalizeConfig({ toolCommand: '   ' }).toolCommand, DEFAULTS.toolCommand)
+})
+
+test('hasNewUserMessage 只认非本插件注入的消息', () => {
+  assert.equal(hasNewUserMessage([userMessage()]), true)
+  assert.equal(hasNewUserMessage([userMessage('ide-context')]), false)
+  assert.equal(hasNewUserMessage([userMessage('ide-context'), userMessage()]), true)
+  assert.equal(hasNewUserMessage([]), false)
+  assert.equal(hasNewUserMessage(null), false)
+  assert.equal(hasNewUserMessage(undefined), false)
+  // 没有 source 的消息按「用户消息」对待（保守：宁可多判断一次）
+  assert.equal(hasNewUserMessage([{}]), true)
+})
 
 test('findExecuteTool 认路由工具（裸名与 MCP 限定名）', () => {
   assert.equal(findExecuteTool([{ name: 'search_text' }, { name: 'execute_tool' }])?.name, 'execute_tool')
   assert.equal(
-    findExecuteTool([{ name: 'search_text' }, { name: 'mcp__rider__execute_tool' }])?.name,
-    'mcp__rider__execute_tool',
+    findExecuteTool([{ name: 'search_text' }, { name: 'mcp__riderMcp__execute_tool' }])?.name,
+    'mcp__riderMcp__execute_tool',
   )
   assert.equal(findExecuteTool([{ name: 'execute_tool_extra' }]), null)
   assert.equal(findExecuteTool([{ name: 'my_execute_tool' }]), null)
@@ -72,22 +96,6 @@ test('buildToolArguments 拼出路由命令并带上项目路径', () => {
   // 没有额外参数时只发命令，不硬塞 rootFolder
   const bare = buildToolArguments({ parameters: { properties: { command: {} } } }, DEFAULTS, 'C:/p')
   assert.deepEqual(Object.keys(bare), ['command'])
-})
-
-test('latestUserMessageSeq 找最近一条用户消息，并跳过自己注入的快照', () => {
-  // 最后一条是用户消息
-  assert.equal(latestUserMessageSeq(fakeSession([userEvent(), otherEvent(), userEvent()])), 2)
-  // 最后一条是自己注入的快照 → 继续往前找真正的用户消息
-  assert.equal(
-    latestUserMessageSeq(fakeSession([userEvent(), otherEvent(), userEvent('ide-context')])),
-    0,
-  )
-  // 只有自己的注入 → 没有用户消息
-  assert.equal(latestUserMessageSeq(fakeSession([userEvent('ide-context')])), null)
-  // 空会话 / 非法 session
-  assert.equal(latestUserMessageSeq(fakeSession([])), null)
-  assert.equal(latestUserMessageSeq(null), null)
-  assert.equal(latestUserMessageSeq({}), null)
 })
 
 test('isInjectable 只在调用成功且有文件与签名时成立', () => {

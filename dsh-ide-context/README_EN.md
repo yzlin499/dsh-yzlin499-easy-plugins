@@ -51,7 +51,18 @@ Rendered shape:
 
 ## Configuration
 
-Settings namespace `dsh-ide-context`:
+Config file: `<DSH_HOME>/ide-context.json` (default `~/.dsh/ide-context.json`); reload the plugin after editing.
+It does **not** use `ctx.settings` — DSH 0.2.x exposes no `register` there (only describe/update/replace/mutate), so this follows `dsh-win-notify` / `dsh-mcp-compat` and stores a plain JSON file.
+
+```json
+{
+  "enabled": true,
+  "includeSelectionText": true,
+  "maxSelectionChars": 2000,
+  "timeoutMs": 3000,
+  "toolCommand": "ide_get_editor_state"
+}
+```
 
 | Key | Default | Meaning |
 |---|---|---|
@@ -61,19 +72,22 @@ Settings namespace `dsh-ide-context`:
 | `timeoutMs` | `3000` | Per-call timeout; a timeout counts as failure (no injection) |
 | `toolCommand` | `ide_get_editor_state` | Tool name inside the router command |
 
+Bad fields fall back to their defaults one by one; a missing file means defaults.
+
 ## How it works
 
 - Hook: `agent/pre-step`. It awaits `next()` for the official decision, then optionally appends one message.
-- "Once per user message": it scans backwards for the newest `user/message` not produced by this plugin and compares its `seq` with the last handled one — later steps of the same turn skip the fetch, and steer messages are still recognised.
+- "Once per user message": `payload.messages` is exactly the user messages this step claimed from the inbox; if it holds nothing but this plugin's own snapshots (later steps of the same turn, pure tool continuations) the hook returns immediately — and steer messages are still recognised.
 - Workspace gating: tool visibility comes from `ctx.tools.definitions(agent)` (the agent *is* the scope key), with **no global fallback**; `dsh-mcp-compat` restricts MCP tools per workspace, so other projects never see `execute_tool` and never call the IDE.
 - No tool-call log: it calls `definition.execute(args, exec)` directly (an MCP tool's execute is just one `client.callTool`), **bypassing** the `ctx.tools.execute` pipeline — so no `tool/call` + `tool/result` in the session and no approval prompts.
 - Everything degrades: any exception is logged and the turn proceeds without injection.
 
 ## Known limits
 
-- Dedup state is in memory: after a DSH restart the first user message injects once, then signature dedup resumes. That is intentional — the model does need one fresh reading after a restart.
+- Dedup state is in memory: after a plugin reload / DSH restart the first user message injects once, then signature dedup resumes. That is intentional — the model does need one fresh reading after a restart.
 - Only injects when there is an active text editor; images and settings pages are skipped.
 - The router's project-path parameter name is read from its own schema (`rootFolder` in Rider, `projectPath` in vanilla IDEs), never hardcoded.
+- When the MCP connection itself is broken (e.g. a stale streamable-http session after an IDE restart) the call fails and **nothing is injected** — reconnect MCP (`mcp_reconnect` or reload `dsh-mcp-compat`).
 
 ## License
 
