@@ -25,11 +25,8 @@
 | [dsh-ctx-menu](dsh-ctx-menu/README.md) | 右键增强：复用官方统一右键，只补官方缺的「打开方式 ▸ / 复制相对路径 / 复制文件内容」 | 稳定 |
 | [dsh-win-notify](dsh-win-notify/README.md) | Windows 原生吐司通知：权限申请 / 发起提问 / 运行停止时弹右下角通知，网页挂后台也能第一时间知道；支持仅后台通知模式 | 稳定 |
 | [dsh-recent-tps](dsh-recent-tps/README.md) | 最近 30 秒速度：给输入框下方的会话统计面板多一行「最近 30 秒速度」，官方四行读数与样式原样保留 | 稳定 |
-| [dsh-ark-quota-guard](dsh-ark-quota-guard/README.md) | 火山方舟额度守护：撞 429 后挂起会话，到「重置时刻 + 10 秒」自动续跑，不用人盯着发「继续」 | 稳定 |
-| [dsh-trajectory-edit](dsh-trajectory-edit/README.md) | 轨迹面板右键：编辑某条记录的文本，或按规则自动清理退化的重复内容（帧级日志手术，写前备份、写后复读校验、失败回滚） | 新增 |
+| [dsh-trajectory-edit](dsh-trajectory-edit/README.md) | 轨迹面板右键：编辑某条记录的文本，或按规则自动清理退化的重复内容（帧级日志手术，写前备份、写后复读校验、失败回滚） | 维护中 |
 | [dsh-context-optimize](dsh-context-optimize/README.md) | 上下文优化模式：新增一个继承官方 `standard` 的会话模式，把压缩后端换成「卡片折叠」——早期任务段折成固定骨架的一页卡片（巡航写结论、代码抽文件/命令/错误/逐字证据），并限制折叠频率；给主 agent `fold_context` / `ask_folded` / `expand_folded` 三个工具（归档跨重启可取回，取回内容真的到模型面前）；`/fold-tree` 主动折叠并派新 agent 诊断整棵折叠树；侧边栏另加一页「上下文大纲」 | 预览 |
-| [dsh-drop-intake](dsh-drop-intake/README.md) | 拖放探针：在 `document` 捕获阶段旁挂监听，把「从微信 / QQ / 飞书 / UE 拖进来时浏览器实际交出的东西」原样抓出来（types / items / 文件 / 目录 entry / 字符串负载 / 落点），一键复制 JSON——先看清事实，再写接收规则 | 探针 |
-| [dsh-xiezuo](dsh-xiezuo/README.md) | WPS 协作桥接：走 DevTools 协议（`--remote-debugging-port=9333`）只读读取协作的会话列表与聊天记录，提供 `xiezuo_chats` / `xiezuo_messages` / `xiezuo_status` 三个工具——拖放那条路对协作是死的（只给 Chromium 内部格式），CDP 才是正解 | 可用 |
 | [dsh-ide-context](dsh-ide-context/README.md) | IDE 上下文注入：每次你发消息时，用 IDE 的 `execute_tool` 路由取一次「活动文件 + 光标 + 选区 + 选中代码」，**signature 变了才注入**；当前工作区没有该路由工具（没装 IDE 插件 / 没配 MCP）或调用失败就安静跳过 | 新增 |
 
 > 点插件名可查看该插件的详细文档（中文 `README.md` / 英文 `README_EN.md`）。
@@ -54,11 +51,8 @@ dsh plugin --profile web add "github:yzlin499/dsh-yzlin499-easy-plugins#path:/ds
 dsh plugin --profile web add "github:yzlin499/dsh-yzlin499-easy-plugins#path:/dsh-ctx-menu"
 dsh plugin --profile web add "github:yzlin499/dsh-yzlin499-easy-plugins#path:/dsh-win-notify"
 dsh plugin --profile web add "github:yzlin499/dsh-yzlin499-easy-plugins#path:/dsh-recent-tps"
-dsh plugin --profile web add "github:yzlin499/dsh-yzlin499-easy-plugins#path:/dsh-ark-quota-guard"
 dsh plugin --profile web add "github:yzlin499/dsh-yzlin499-easy-plugins#path:/dsh-trajectory-edit"
 dsh plugin --profile web add "github:yzlin499/dsh-yzlin499-easy-plugins#path:/dsh-context-optimize"
-dsh plugin --profile web add "github:yzlin499/dsh-yzlin499-easy-plugins#path:/dsh-drop-intake"
-dsh plugin --profile web add "github:yzlin499/dsh-yzlin499-easy-plugins#path:/dsh-xiezuo"
 dsh plugin --profile web add "github:yzlin499/dsh-yzlin499-easy-plugins#path:/dsh-ide-context"
 ```
 
@@ -75,19 +69,6 @@ dsh plugin --profile web add "github:yzlin499/dsh-yzlin499-easy-plugins#path:/ds
 
 代理、`Ignored build scripts` 等安装问题，以及「本地开发时怎么联调」见
 [Docs/Install.md](Docs/Install.md)。
-
-## 已下线
-
-官方陆续内置了同类能力，下面这些插件已不再维护、并从仓库移除：
-
-| 插件 | 原用途 |
-|---|---|
-| `dsh-workspace-auto-approval` | 工作区自动审批的第四种权限模式 |
-| `dsh-quick-file` | 官方 @ 文件搜索的 Everything 后端 |
-| `dsh-yzlin499-plugins-manager` | 设置页里的插件管理卡片 |
-
-> 之前装过的话，记得 `dsh plugin --profile web remove <插件名>` 再重启 DSH，
-> 否则挂载清单会指向已失效的目录。（更早删除的 `dsh-oc-usage`、`dsh-workspace-openmenu` 同理。）
 
 ## 插件开发
 

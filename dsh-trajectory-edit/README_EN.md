@@ -3,6 +3,8 @@
 English | [简体中文](README.md)
 
 > Right-click any record in the **trajectory panel** to **edit** its text or **automatically clean up** degenerate repetition.
+>
+> **Maintenance mode**: bug fixes only, no new features.
 
 ## Why
 

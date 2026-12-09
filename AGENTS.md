@@ -15,16 +15,13 @@
 
 | 目录 / 包名 | 版本 | 一句话 | 有 Client 半侧 | 有测试 |
 |---|---|---|---|---|
-| `dsh-mcp-compat` | 0.14.1 | 读取标准 MCP 配置（`.mcp.json` / `opencode.json` / `.cursor/mcp.json` / `.codex/config.toml`），挂载为 dsh-mcp-client 实例；按工作区门控工具（右键工作区 → MCP 工具…），右侧栏「MCP 管理」面板可临时注入 / 手动调用 | 是 | 是 |
+| `dsh-mcp-compat` | 0.14.2 | 读取标准 MCP 配置（`.mcp.json` / `opencode.json` / `.cursor/mcp.json` / `.codex/config.toml`），挂载为 dsh-mcp-client 实例；按工作区门控工具（右键工作区 → MCP 工具…），右侧栏「MCP 管理」面板可临时注入 / 手动调用 | 是 | 是 |
 | `dsh-version-control` | 0.4.0 | 接入官方 `ui-sidebar-right` 的 Git / SVN 版本控制面板 | 是 | 是 |
 | `dsh-ctx-menu` | 0.3.2 | 向 DSH 官方统一右键（`ctx.contextMenus`）贡献官方缺的动作：打开方式子菜单 / 复制相对路径 / 复制文件内容 | 是 | 是 + 静态自检 |
 | `dsh-win-notify` | 0.2.0 | Windows 原生吐司通知（权限申请 / 提问 / 运行结束）+ 设置卡片 + 打开配置文件 | 是 | 是 |
 | `dsh-recent-tps` | 0.1.2 | 会话统计面板加一行「最近 30 秒速度」（同 id 顶替官方 `activity` 读数） | 是 | 是 |
-| `dsh-ark-quota-guard` | 0.1.0 | 火山方舟额度守护：撞 429 挂起会话，重置时刻 + 10 秒自动 `followup` 续跑（CP/AP 双套餐） | 否 | 是 |
-| `dsh-trajectory-edit` | 0.1.1 | 轨迹面板右键：编辑 / 自动清理某条记录（帧级日志手术，备份 + 复读校验 + 回滚） | 是 | 是 |
+| `dsh-trajectory-edit` | 0.1.1（维护中） | 轨迹面板右键：编辑 / 自动清理某条记录（帧级日志手术，备份 + 复读校验 + 回滚） | 是 | 是 |
 | `dsh-context-optimize` | 0.6.0 | 「上下文优化」会话模式（preset，继承官方 `standard`）：压缩后端换成卡片折叠 + 折叠准入，主 agent 得到 `fold_context` / `ask_folded` / `expand_folded` 三个工具（归档 = 内存 + `storages/context-optimize/spans` 磁盘索引，按 `exec.agent` 隔离，`render` 把原文真的交给模型）；卡片 v2 带「结论 + 逐字证据 + 真 token 预算」；约束账本挂在系统提示词里且永不自动作废；`/fold-tree` 主动折叠并派新 agent 诊断整棵折叠树；侧边栏一页「上下文大纲」（先判断当前模式，非优化模式只显示模式名；数据来自 Host 的 `/context-optimize/outline`） | 是 | 是 |
-| `dsh-drop-intake` | 0.1.0 | 拖放探针：在 `document` 捕获阶段旁挂监听，抓出「从微信 / QQ / 飞书 / UE 拖进 DSH 时浏览器实际交出的东西」（types / items / 文件 / 目录 entry / 字符串负载 / 落点），面板一键复制 JSON。官方只认 `Files` 与 `application/x-dsh-file`，其余负载从此可见 | 是（纯 DOM，不用 React） | 是 |
-| `dsh-xiezuo` | 0.1.0 | WPS 协作桥接：走 DevTools 协议（`--remote-debugging-port=9333`）只读读取协作的会话列表与聊天记录，提供 `xiezuo_chats` / `xiezuo_messages` / `xiezuo_status` 三个工具。协作的拖放只给 Chromium 内部格式（`DragContext` / `DragImageBits`），CDP 是唯一可行通道 | 否（Host 侧工具） | 是 + 实机端到端 |
 | `dsh-ide-context` | 0.1.0 | IDE 上下文注入：`agent/pre-step` 里看本步认领的用户消息（`payload.messages`），用当前 agent 可见的 `*__execute_tool` 路由工具取 IDE 位置，`signature` 变了才追加一行 `form: snapshot` 的 user 消息（`用户此刻在 IDE 状态:<相对路径>:<行>:<列>`，有选区是 `…:621:2-630:7`）；工作区没有该路由工具、IDE 报的项目与会话 cwd 对不上、或调用失败都跳过。配置走 `<DSH_HOME>/ide-context.json`（不用 `ctx.settings.register`，DSH 0.2.x 没有） | 否（Host 侧工具） | 是 |
 
 ### IDE 侧插件（JetBrains，不是 DSH 包）
@@ -108,7 +105,7 @@ dsh-ide-context/                # 特例：DSH 插件 + 配套的 IDE 侧 JetBra
 ## 常用命令
 
 ```powershell
-# 安装 / 卸载（可换包名：dsh-mcp-compat、dsh-version-control、dsh-ctx-menu、dsh-win-notify、dsh-recent-tps、dsh-ark-quota-guard、dsh-trajectory-edit、dsh-context-optimize）
+# 安装 / 卸载（可换包名：dsh-mcp-compat、dsh-version-control、dsh-ctx-menu、dsh-win-notify、dsh-recent-tps、dsh-trajectory-edit、dsh-context-optimize、dsh-ide-context）
 dsh plugin --profile web add "github:yzlin499/dsh-yzlin499-easy-plugins#path:/dsh-ctx-menu"
 dsh plugin --profile web remove dsh-ctx-menu
 
@@ -177,7 +174,8 @@ Get-ChildItem -Directory -Filter 'dsh-*' | ForEach-Object { Push-Location $_; np
 
 - **新增插件**时同步更新：根 [README.md](README.md) 插件一览、[Docs/Install.md](Docs/Install.md)
   安装 / 卸载表、本文件「当前插件」表、[Docs/README.md](Docs/README.md) 索引。
-- **删除插件**时同样四处同步，并在根 README 的「已下线」表里留一行，说明原因与卸载命令。
+- **删除插件**时同样四处同步，把条目**直接删掉**即可：不留下线清单、不留指向已删目录的死链。
+- **暂停维护**的插件保留全部条目，只在状态列 / 本文件里标「维护中」（只修 bug、不接新需求）。
 - 调研 / 设计类长文档放 `Docs/<主题>/`（如 `ctx-menu/`、`codex-import/`），
   按「需求 → 调研 → 设计」命名，同组文档之间的相对链接保持可用。
 - 这类文档是**带日期的快照**（含当时的实测数据与版本号），不随代码演进回改；
