@@ -35,6 +35,14 @@ export const inject = ['workspaceRegistry', 'loader', 'tools', 'agents', 'comman
 const log = (...a) => console.log('[mcp-compat]', ...a)
 const reportedInvalidCommands = new Set()
 
+// 「发了不管」的异步收口。host 进程里未处理的 promise rejection 是**致命**错误
+// （dsh 会直接 `fatal load failure` 并把桌面端整个带崩），而插件里定时重扫、
+// 看门狗、手动重连都是 fire-and-forget；所有这些入口统一过这一层，
+// 失败只记日志、绝不让它升级成 rejection。
+const detach = (label, promise) => {
+  Promise.resolve(promise).catch((e) => log(label + '失败（已忽略）:', String((e && e.message) || e)))
+}
+
 // ── WSL 宿主机兼容 ──────────────────────────────────────────────────────────
 // WSL2 默认是 NAT 网络：WSL 里的 localhost / 127.0.0.1 指向 WSL 自身，连不到
 // Windows 宿主机上跑的 MCP 服务（例如 UE 的 MCP、JetBrains IDE 的 MCP）。
@@ -1098,13 +1106,24 @@ export async function apply(ctx) {
   const workspaceDisabledFor = (cwd) => disabledToolsFor(readWorkspaceTools(), cwd, workspaceRoots())
   // 手动调用的注入模板
   const callTemplate = () => (store.callTemplate && store.callTemplate.trim() !== '' ? store.callTemplate : STORE_DEFAULTS().callTemplate)
-  // 当前注册表里的全部工具名（用于丢弃失效名，避免 restrict 抛错）
-  const knownToolNames = () => {
+  // 当前注册表里的工具 schema 列表。插件 ctx 已经 inactive（被禁用 / 重载 / 卸载
+  // 的窗口里）时，`ctx.tools` 会直接抛出
+  //   cannot get required service "tools" in inactive context
+  // 而这条路径常常跑在定时重扫（sync）或看门狗里，没人兜住就是未处理的 rejection。
+  // 统一在这里兜成 null，调用方据此跳过本轮（projectTools 保持不变，等活着的
+  // sync 再重算），不要把状态清空。
+  const currentSchemas = () => {
     try {
-      return new Set(ctx.tools.schemas().map((s) => s && s.name).filter((n) => typeof n === 'string'))
+      return ctx.tools.schemas()
     } catch {
       return null
     }
+  }
+  // 当前注册表里的全部工具名（用于丢弃失效名，避免 restrict 抛错）
+  const knownToolNames = () => {
+    const schemas = currentSchemas()
+    if (!schemas) return null
+    return new Set(schemas.map((s) => s && s.name).filter((n) => typeof n === 'string'))
   }
   const trackForward = (port, listen, proxy, firewall) => {
     const list = readTrackedPorts().filter((t) => t.port !== port)
@@ -1418,7 +1437,8 @@ export async function apply(ctx) {
   }
   // 由当前挂载的服务器清单重算「哪些工具属于项目级」，再把限制同步到每个 agent。
   const refreshRestrictions = (servers) => {
-    const schemas = ctx.tools.schemas()
+    const schemas = currentSchemas()
+    if (!schemas) return // 服务不可用：这一轮同步不了限制，留待下一个活的 sync
     const next = []
     for (const server of servers || []) {
       if (!server.workspaceRoot) continue
@@ -1444,8 +1464,7 @@ export async function apply(ctx) {
   // 看门狗每轮调用；只有工具名集合真的变了才会真正重算，开销可忽略。
   let lastProjectToolKey = ''
   const projectToolKeyOf = (servers) => {
-    let schemas = []
-    try { schemas = ctx.tools.schemas() } catch {}
+    const schemas = currentSchemas() || []
     const parts = []
     for (const server of servers || []) {
       if (!server.workspaceRoot) continue
@@ -1525,7 +1544,7 @@ export async function apply(ctx) {
   const pickWslMode = async (s) => {
     if (s.transport !== 'streamable-http') return null
     if (!wslFallbackUrl(s.url)) return null
-    void hostListenerState(Number(new URL(s.url).port) || 80) // 预热缓存（供诊断/转发决策）
+    detach('预热宿主机监听', hostListenerState(Number(new URL(s.url).port) || 80)) // 预热缓存（供诊断/转发决策）
     return 'rewrite'
   }
   const reconnectServers = async (names) => {
@@ -1583,6 +1602,8 @@ export async function apply(ctx) {
       await Promise.allSettled(mounted.map((f) => Promise.resolve(f)))
       if (gen !== generation) return
       refreshRestrictions(currentServers)
+    } catch (e) {
+      log('重连 MCP 服务器失败（已忽略，等看门狗下一轮）:', String((e && e.message) || e))
     } finally {
       syncing = false
     }
@@ -1707,6 +1728,9 @@ export async function apply(ctx) {
           } catch {}
         }
       }
+    } catch (e) {
+      // 兜底：重扫是异步任务，抛出去就是未处理的 rejection = host 崩溃。
+      log('重扫 MCP 配置失败（已忽略，等下一轮）:', String((e && e.message) || e))
     } finally {
       syncing = false
     }
@@ -1741,10 +1765,10 @@ export async function apply(ctx) {
     activeWorkspaceCwd = next
     if (!first) log('切换工作区，用户级 stdio 服务器 cwd ->', next, '（先撤下，再按新工作区重挂载）')
     const names = currentServers.filter((s) => s.transport === 'stdio' && !s.workspaceRoot).map((s) => s.name)
-    void (async () => {
+    detach('预清理 stdio 服务器', (async () => {
       if (names.length) await disposeServers(names)
       scheduleSync()
-    })()
+    })())
   }
   // 当前「活动」workspace 的根目录集合：有在线 agent 的工作区 + 最近一次会话所在
   // 工作区（按最长匹配归到某个注册过的根）。只有这些工作区的项目级服务器会被挂载，
@@ -1768,7 +1792,11 @@ export async function apply(ctx) {
   // （dispose 全部 + 重新挂载）强制重建连接，实现「UE 回来就能自动接上」。
   const serversPresent = (server) => {
     const prefix = `mcp__${server.name}__`
-    return ctx.tools.schemas().some((s) => s.name.startsWith(prefix))
+    const schemas = currentSchemas()
+    // 读不到注册表（正在停用 / 卸载）时当作「工具还在」：不要误判成掉线，
+    // 否则会在卸载窗口里触发全量重扫，白白把崩溃窗口放大。
+    if (!schemas) return true
+    return schemas.some((s) => s.name.startsWith(prefix))
   }
   // 对曾经在线、后来工具消失的服务器做指数退避重连，而不是每 15s 无脑全量重扫。
   // 这样 UE 临时关闭时日志不会一直刷，UE 一旦恢复就通知并复位计时。
@@ -1804,7 +1832,7 @@ export async function apply(ctx) {
         if (wslActive.has(server.name) && !st.hintShown) {
           st.hintShown = true
           const target = server.transport === 'streamable-http' ? wslFallbackUrl(server.url) || server.url : ''
-          void (async () => {
+          detach('WSL 诊断', (async () => {
             if (!target) {
               log('仍连不上（非 HTTP 服务器）:', server.name)
               return
@@ -1816,7 +1844,7 @@ export async function apply(ctx) {
               const r = await ensureHostForward(port)
               if (r && r.status === 'done') {
                 log('WSL 兼容：宿主机转发已就绪，触发重连:', server.name)
-                void reconnectServers([server.name])
+                detach('WSL 兼容重连', reconnectServers([server.name]))
               }
               fwd = r && r.status
             }
@@ -1829,12 +1857,12 @@ export async function apply(ctx) {
               wslMode.set(server.name, 'tunnel')
               if (!wslActive.has(server.name)) wslActive.add(server.name)
               if (await ensureTunnel(server.url)) {
-                void reconnectServers([server.name])
+                detach('WSL 兼容重连', reconnectServers([server.name]))
                 return
               }
             }
             log('WSL 兼容：仍连不上', server.name, server.url, '（TCP:', probe, '；握手:', http, fwd ? `；转发: ${fwd}` : '', '）。若 TCP 不可达：确认宿主机端口转发已生效（可点设置卡片“立即配置宿主机转发”）且服务在运行；若 HTTP 403：服务只认本机 Host（如 JetBrains），已自动升级隧道；若握手超时：服务未响应 MCP 握手，多半是服务未启动或还在启动中。详见 README「WSL 宿主兼容」。')
-          })()
+          })())
         }
         // 周期性地重试宿主机转发（no-listener 是瞬时状态，服务稍后启动就会补上；
         // done/failed 等结论由 forwardAttempted 防重，开销极低）
@@ -1843,12 +1871,12 @@ export async function apply(ctx) {
           if (tUrl) {
             try {
               const fwdPort = Number(new URL(tUrl).port) || (tUrl.startsWith('https:') ? 443 : 80)
-              void ensureHostForward(fwdPort).then((r) => {
+              detach('宿主机转发', ensureHostForward(fwdPort).then((r) => {
                 if (r && r.status === 'done') {
                   log('WSL 兼容：宿主机转发已就绪，触发重连:', server.name)
-                  void reconnectServers([server.name])
+                  detach('WSL 兼容重连', reconnectServers([server.name]))
                 }
-              })
+              }))
             } catch {}
           }
         }
@@ -1881,11 +1909,19 @@ export async function apply(ctx) {
     // 就补一次限制同步，否则新出现的工具会绕过作用域限制（跨工作区可调用）。
     syncRestrictionsIfChanged(currentServers)
     // 只重连 down 的那部分（按名字精准重建），健康服务器不受影响
-    if (toReconnect.length) void reconnectServers(toReconnect)
+    if (toReconnect.length) detach('看门狗重连', reconnectServers(toReconnect))
   }
   const startHealthCheck = () => {
     if (healthTimer) return
-    healthTimer = setInterval(checkHealth, HEALTH_CHECK_INTERVAL_MS)
+    // 看门狗跑在 setInterval 里：这里同步抛错就是未捕获异常（同样致命），
+    // 所以再用一层 try/catch 兜住非 promise 路径的意外。
+    healthTimer = setInterval(() => {
+      try {
+        checkHealth()
+      } catch (e) {
+        log('看门狗检查失败（已忽略）:', String((e && e.message) || e))
+      }
+    }, HEALTH_CHECK_INTERVAL_MS)
     healthTimer.unref()
   }
   const stopHealthCheck = () => {
@@ -1911,7 +1947,7 @@ export async function apply(ctx) {
 
   ctx.effect(() => {
     void sync()
-    void reconcileTrackedPorts()
+    detach('端口转发对账', reconcileTrackedPorts())
     startHealthCheck()
     // 手动重连工具：强制重新读取配置并重建所有（或指定）MCP 服务器连接。
     // 官方客户端放弃重连后，这是从「giving up」终态恢复的标准入口。
@@ -2020,9 +2056,9 @@ export async function apply(ctx) {
       stopHealthCheck()
       closeTunnels()
       // 释放插件自建的宿主机转发（尽力而为；进程被强杀时无法执行，可手动删）
-      void releaseForwarding()
+      detach('释放宿主机转发', releaseForwarding())
       if (timer) clearTimeout(timer)
-      void disposeAll()
+      detach('卸载清理', disposeAll())
     }
   })
 
