@@ -240,7 +240,9 @@ export async function apply(ctx) {
    */
   const definitionsFor = (agent) => {
     try {
-      const scoped = ctx.tools.definitions(agent)
+      // DSH 0.3.0-rc.1 起 `ctx.tools` 只保留 get / getAll（旧的 definitions 已移除）。
+      // getAll(agent) 按 agent 作用域取当前可见的工具定义，语义与旧 definitions(agent) 相同。
+      const scoped = ctx.tools.getAll(agent)
       return Array.isArray(scoped) ? scoped : []
     } catch {
       return []

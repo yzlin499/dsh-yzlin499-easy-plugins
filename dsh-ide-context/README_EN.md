@@ -75,7 +75,7 @@ Bad fields fall back to their defaults one by one; a missing file means defaults
 
 - Hook: `agent/pre-step`. It awaits `next()` for the official decision, then optionally appends one message.
 - "Once per user message": `payload.messages` is exactly the user messages this step claimed from the inbox; if it holds nothing but this plugin's own snapshots (later steps of the same turn, pure tool continuations) the hook returns immediately — and steer messages are still recognised.
-- Workspace gating: tool visibility comes from `ctx.tools.definitions(agent)` (the agent *is* the scope key), with **no global fallback**; `dsh-mcp-compat` restricts MCP tools per workspace, so other projects never see `execute_tool` and never call the IDE.
+- Workspace gating: tool visibility comes from `ctx.tools.getAll(agent)` (the agent *is* the scope key; the old `definitions` method is gone since DSH 0.3.0), with **no global fallback**; `dsh-mcp-compat` restricts MCP tools per workspace, so other projects never see `execute_tool` and never call the IDE.
 - Project matching: the session workspace `cwd` is passed as the router's `rootFolder`, and the returned `project.path` is compared against it (backslashes, case and trailing slashes normalised). A mismatch means no injection — when the IDE has another project open, nothing is sent.
 - No tool-call log: it calls `definition.execute(args, exec)` directly (an MCP tool's execute is just one `client.callTool`), **bypassing** the `ctx.tools.execute` pipeline — so no `tool/call` + `tool/result` in the session and no approval prompts.
 - Everything degrades: any exception is logged and the turn proceeds without injection.

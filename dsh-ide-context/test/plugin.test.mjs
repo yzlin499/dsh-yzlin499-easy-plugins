@@ -11,6 +11,7 @@ function makeCtx(definitions) {
   const handlers = {}
   const effects = []
   const calls = []
+  const scopedAgents = []
   const definition = definitions[0]
   definition.execute = async (args) => {
     calls.push(args)
@@ -39,15 +40,18 @@ function makeCtx(definitions) {
       },
     },
     tools: {
-      definitions: (agent) => {
+      // DSH 0.3.0 起 `ctx.tools` 只有 get / getAll，这里故意只提供 getAll，
+      // 防止插件再退回已移除的 `definitions(agent)`。
+      getAll: (agent) => {
         assert.equal(typeof agent, 'object')
+        scopedAgents.push(agent)
         return definitions
       },
     },
     effect: (fn) => { effects.push(fn()) },
     on: (event, handler) => { handlers[event] = handler },
   }
-  return { ctx, handlers, effects, calls, definition }
+  return { ctx, handlers, effects, calls, definition, scopedAgents }
 }
 
 const makeSession = (cwd = CWD) => ({ header: { cwd }, id: 'session-test' })
@@ -74,12 +78,14 @@ const executeToolDefinition = {
 }
 
 test('有路由工具 + 用户消息 + 状态变化 → 注入一行；后续 step 不再取；签名没变不注入', async () => {
-  const { ctx, handlers, calls } = makeCtx([executeToolDefinition])
+  const { ctx, handlers, calls, scopedAgents } = makeCtx([executeToolDefinition])
   await apply(ctx)
   const step = handlers['agent/pre-step']
   const session = makeSession()
+  const payload = userStep(session)
 
-  const first = await step(userStep(session), accept)
+  const first = await step(payload, accept)
+  assert.deepEqual(scopedAgents, [payload.agent], '工具可见性应按当前 agent 作用域查询')
   assert.equal(calls.length, 1, '第一条用户消息应触发一次路由调用')
   assert.equal(first.messages.length, 1, '应注入一条上下文')
   assert.equal(first.messages[0].content[0].text, '用户此刻在 IDE 状态:Source/A.cpp:7:3')

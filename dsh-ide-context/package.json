@@ -1,6 +1,6 @@
 {
   "name": "dsh-ide-context",
-  "version": "0.1.0",
+  "version": "0.1.1",
   "description": "Inject the IDE's current editor state (active file, caret, selection) into a DSH turn — only when the current workspace exposes the IDE MCP execute_tool router and the state actually changed since the last injection.",
   "type": "module",
   "main": "index.js",

@@ -76,7 +76,7 @@ dsh plugin --profile web add "github:yzlin499/dsh-yzlin499-easy-plugins#path:/ds
 
 - 钩子：`agent/pre-step`。先 `await next()` 拿官方决策，再决定要不要往 `messages` 追加一条。
 - 「每次用户消息只跑一次」：pre-step 的 `payload.messages` 就是**本步从 inbox 认领的用户消息**；里面没有非本插件产出的消息（同一轮的后续 step、纯工具续跑）就直接跳过，steer 消息同样能被识别。
-- 「工作区门控」：工具可见性用 `ctx.tools.definitions(agent)`（agent 就是作用域键）查，**不回退全局视图**；`dsh-mcp-compat` 对非本工作区的 MCP 工具做了 `restrict`，所以别的项目看不到 `execute_tool`，也就不会调 IDE。
+- 「工作区门控」：工具可见性用 `ctx.tools.getAll(agent)`（agent 就是作用域键；DSH 0.3.0 起旧 `definitions` 已移除）查，**不回退全局视图**；`dsh-mcp-compat` 对非本工作区的 MCP 工具做了 `restrict`，所以别的项目看不到 `execute_tool`，也就不会调 IDE。
 - 「项目匹配」：调用时把会话工作区 `cwd` 当 `rootFolder` 传给路由；**回来后再比一次** IDE 报的 `project.path` 与 `cwd`（归一化反斜杠/大小写/尾斜杠），对不上就不注入。IDE 开着别的项目时宁可不发。
 - 「不发工具调用日志」：直接调 `definition.execute(args, exec)`（MCP 工具的 execute 就是一次 `client.callTool`），**不进** `ctx.tools.execute` 的流水线——不会在会话里留下 `tool/call` + `tool/result`，也不会触发审批弹窗。
 - 失败全部降级：任何异常只记日志、本轮不注入，绝不打断用户这一轮。
