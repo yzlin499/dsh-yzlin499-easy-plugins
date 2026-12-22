@@ -5,7 +5,7 @@
   "description": "上下文优化模式：以「卡片折叠」替换官方压缩后端，折叠由巡航判定、卡片可询问、归档可跨重启取回，侧边栏显示上下文大纲，/fold-tree 可主动折叠并派新 agent 诊断整棵折叠树。",
   "type": "module",
   "main": "index.js",
-  "license": "MIT",
+  "license": "LicenseRef-MITNC-1.0",
   "exports": {
     ".": "./index.js",
     "./compaction": "./compaction.js",

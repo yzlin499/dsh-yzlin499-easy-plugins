@@ -330,7 +330,7 @@ Windows 宿主机上跑的 MCP 服务（例如 UE 的 MCP、JetBrains IDE 的 MC
 
 ## License
 
-MIT
+[MITNC-1.0](../LICENSE)
 
 
 

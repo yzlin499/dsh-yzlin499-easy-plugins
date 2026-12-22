@@ -90,4 +90,4 @@ dsh plugin --profile web add "github:yzlin499/dsh-yzlin499-easy-plugins#path:/ds
 
 ## License
 
-MIT
+[MITNC-1.0](../LICENSE)

@@ -87,4 +87,4 @@ gradle -p . buildPlugin
 
 ## License
 
-MIT
+[MITNC-1.0](../../LICENSE)

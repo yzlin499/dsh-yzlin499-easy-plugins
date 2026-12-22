@@ -102,4 +102,4 @@ node --test "test/*.test.mjs"   # 16 项单测：贡献注册形状、动作清�
 
 ## License
 
-MIT
+[MITNC-1.0](../LICENSE)

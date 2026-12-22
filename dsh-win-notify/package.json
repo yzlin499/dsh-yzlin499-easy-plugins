@@ -21,7 +21,7 @@
       "patch": "./cordis.patch.yml"
     }
   },
-  "license": "MIT",
+  "license": "LicenseRef-MITNC-1.0",
   "scripts": {
     "test": "node --test"
   }

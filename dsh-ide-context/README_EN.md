@@ -89,4 +89,4 @@ Bad fields fall back to their defaults one by one; a missing file means defaults
 
 ## License
 
-MIT
+[MITNC-1.0](../LICENSE)

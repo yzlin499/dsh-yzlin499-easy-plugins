@@ -229,4 +229,4 @@ agent/pre-step ──> 压力检查（官方阈值，默认 W×0.8）　或　�
 
 ## License
 
-MIT
+[MITNC-1.0](../LICENSE)

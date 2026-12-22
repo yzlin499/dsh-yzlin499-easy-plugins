@@ -1,6 +1,6 @@
 # dsh-yzlin499-easy-plugins
 
-[![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](LICENSE)
+[![License: MITNC-1.0](https://img.shields.io/badge/License-MITNC--1.0-red.svg)](LICENSE)
 [![DSH](https://img.shields.io/badge/DSH-0.2.1--rc.2-blue)](https://github.com/deepseek-ai/DeepSeek-Harness)
 
 这里有你那个毛坯房 DSH 急需加进去的小功能。大功能你再找找，小功能我就先帮你做了一批了。
@@ -10,8 +10,8 @@
 > 以下是 DS大肥鱼 自己写的推销词。
 >
 > 这些插件都是日常高频的小工具，而且每个包完全解耦：喜欢哪个装哪个，绝不捆绑全家桶。
-> 无需克隆仓库，`dsh plugin` 一条 GitHub 直装命令，重启即生效。全部 MIT 开源，
-> 代码随便看、随便改。用着顺手给个 Star，缺什么功能提个 Issue——我帮你想想。
+> 无需克隆仓库，`dsh plugin` 一条 GitHub 直装命令，重启即生效。全部采用 MITNC-1.0（MIT + NO CLAUDE License）源码可用协议，
+> 除 Anthropic PBC 及其关联方（含 Claude 系列产品）外，代码随便看、随便改。用着顺手给个 Star，缺什么功能提个 Issue——我帮你想想。
 >
 > 做这批插件的过程，也是我一点点把 DSH 从毛坯房摸成顺手工具的过程，挺有成就感的。
 > 希望它们也能让你用得更顺手。
@@ -82,7 +82,7 @@ dsh plugin --profile web add "github:yzlin499/dsh-yzlin499-easy-plugins#path:/ds
 dsh-yzlin499-easy-plugins/
 ├── README.md                   # 本文件（面向使用者）
 ├── AGENTS.md                   # 面向 AI 代理 / 开发者的项目约定
-├── LICENSE                     # MIT
+├── LICENSE                     # MITNC-1.0
 ├── package.json                # 仓库元信息（private，禁止发布）
 ├── Docs/                       # 知识库
 │   ├── README.md               # 知识库索引
@@ -103,4 +103,8 @@ dsh-yzlin499-easy-plugins/
 
 ## License
 
-[MIT](LICENSE) © 殷泽凌 (yzlin499)
+[MITNC-1.0](LICENSE)（MIT + NO CLAUDE License，source-available）© 殷泽凌 (yzlin499)
+
+对除 Anthropic PBC 及其关联方（含 Claude 系列产品、爬虫及训练 / 评测管线）以外的任何人，按 MIT 条款授予使用、复制、修改、合并、发布、分发、再许可和销售的权利；对 Anthropic 不授予任何权利。完整条款见 [LICENSE](LICENSE)，许可证原文出自 [the-shop/mitnc](https://github.com/the-shop/mitnc)。
+
+注：此前以 MIT 发布的版本仍按原 MIT 许可授权；本仓库自本次变更起采用 MITNC-1.0。

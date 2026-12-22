@@ -65,4 +65,4 @@ The Git backend uses `git status --porcelain=v1 --branch`, `git diff HEAD`, `git
 
 ## License
 
-MIT
+[MITNC-1.0](../LICENSE)

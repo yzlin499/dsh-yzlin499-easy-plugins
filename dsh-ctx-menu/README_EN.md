@@ -107,4 +107,4 @@ the `file` target to DOM rows, it fails first instead of letting the plugin die 
 
 ## License
 
-MIT
+[MITNC-1.0](../LICENSE)

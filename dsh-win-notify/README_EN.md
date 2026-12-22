@@ -81,4 +81,4 @@ The card shows the live page state (foreground/background).
 
 ## License
 
-MIT
+[MITNC-1.0](../LICENSE)

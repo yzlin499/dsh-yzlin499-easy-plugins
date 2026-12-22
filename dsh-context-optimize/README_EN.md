@@ -240,4 +240,4 @@ defaults and are not exposed by this package yet.
 
 ## License
 
-MIT
+[MITNC-1.0](../LICENSE)

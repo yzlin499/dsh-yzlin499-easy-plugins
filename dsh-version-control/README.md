@@ -65,4 +65,4 @@ Git 后端使用 `git status --porcelain=v1 --branch`、`git diff HEAD`、`git l
 
 ## License
 
-MIT
+[MITNC-1.0](../LICENSE)

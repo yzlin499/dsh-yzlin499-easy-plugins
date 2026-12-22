@@ -76,4 +76,4 @@ Naming: use a short snake_case prefix (the editor tools use `ide_`) to avoid col
 
 ## License
 
-MIT
+[MITNC-1.0](../../LICENSE)

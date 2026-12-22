@@ -3,7 +3,7 @@
   "version": "0.1.0",
   "private": true,
   "description": "个人 DSH 插件合集 —— DeepSeek Harness Web 的可安装插件包集合（dsh plugin 即装即用）",
-  "license": "MIT",
+  "license": "LicenseRef-MITNC-1.0",
   "keywords": [
     "dsh",
     "deepseek-harness",

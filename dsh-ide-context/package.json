@@ -29,5 +29,5 @@
   "engines": {
     "node": ">=20"
   },
-  "license": "MIT"
+  "license": "LicenseRef-MITNC-1.0"
 }

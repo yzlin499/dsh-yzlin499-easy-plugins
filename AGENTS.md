@@ -74,7 +74,7 @@ dsh-ide-context/                # 特例：DSH 插件 + 配套的 IDE 侧 JetBra
 新增插件必须满足：
 
 1. **`package.json`**：
-   - `"type": "module"`、`"main": "index.js"`、`"license": "MIT"`、`"version"`
+   - `"type": "module"`、`"main": "index.js"`、`"license": "LicenseRef-MITNC-1.0"`、`"version"`
    - `dsh.bundle.patch` 指向 `./cordis.patch.yml`
    - 有浏览器 UI 时：`dsh.client = { inject: ["slots"], platform: "web" }`，
      `exports` 里加 `"./client": "./client.js"`

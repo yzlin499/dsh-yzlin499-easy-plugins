@@ -337,7 +337,7 @@ or type `/mcp-reconnect unreal` directly in the input box.
 
 ## License
 
-MIT
+[MITNC-1.0](../LICENSE)
 
 
 Every server card header also has an **"Inject all / Clear all"** switch: one click injects

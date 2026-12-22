@@ -97,4 +97,4 @@ node scripts/clean-session.mjs <sessionId|logPath> [--record <rowKey>] [--apply]
 
 ## License
 
-MIT
+[MITNC-1.0](../LICENSE)
