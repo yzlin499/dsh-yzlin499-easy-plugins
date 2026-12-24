@@ -178,32 +178,29 @@ test('parseCodexToml 跳过 enabled = false 的服务器', () => {
   assert.deepEqual(parseCodexToml(toml, 'config.toml').map((s) => s.name), ['on', 'default'])
 })
 
-test('collectServers：用户级同名服务器不被项目级条目劫持', () => {
+test('collectServers：项目级同名服务器只挂一次（先出现者胜）', () => {
   const root = mkdtempSync(join(tmpdir(), 'dsh-mcp-scope-'))
-  const home = join(root, 'home')
-  const project = join(root, 'project')
+  const projectA = join(root, 'projectA')
+  const projectB = join(root, 'projectB')
   try {
-    mkdirSync(home, { recursive: true })
-    mkdirSync(project, { recursive: true })
-    // 用户级：全局可用的服务器
-    writeFileSync(join(home, '.mcp.json'), JSON.stringify({
-      mcpServers: { 'yzl-dashboard': { type: 'http', url: 'http://127.0.0.1:8734/mcp' } },
+    mkdirSync(projectA, { recursive: true })
+    mkdirSync(projectB, { recursive: true })
+    writeFileSync(join(projectA, '.mcp.json'), JSON.stringify({
+      mcpServers: { shared: { type: 'http', url: 'http://127.0.0.1:8734/mcp' } },
     }))
-    // 项目级：同名条目（常见于该服务器自己的项目里）
-    writeFileSync(join(project, '.mcp.json'), JSON.stringify({
+    writeFileSync(join(projectB, '.mcp.json'), JSON.stringify({
       mcpServers: {
-        'yzl-dashboard': { type: 'http', url: 'http://127.0.0.1:8734/mcp' },
+        shared: { type: 'http', url: 'http://127.0.0.1:9999/mcp' },
         'project-only': { type: 'http', url: 'http://127.0.0.1:9000/mcp' },
       },
     }))
-    const servers = collectServers([project], null, home, home)
-    const dashboard = servers.find((s) => s.name === 'yzl-dashboard')
-    // 关键：必须是用户级条目（无 workspaceRoot），否则它的工具只在该项目里可见
-    assert.equal(dashboard.workspaceRoot, undefined)
-    assert.equal(dashboard.source, join(home, '.mcp.json'))
-    // 项目独有的服务器仍保持项目级作用域
-    const only = servers.find((s) => s.name === 'project-only')
-    assert.equal(only.workspaceRoot, project)
+    const servers = collectServers([projectA, projectB], null)
+    // 官方 dsh-mcp-client 要求 serverName 在注册作用域内唯一：同名只挂第一次出现的条目
+    const shared = servers.filter((s) => s.name === 'shared')
+    assert.equal(shared.length, 1)
+    assert.equal(shared[0].source, join(projectA, '.mcp.json'))
+    assert.equal(shared[0].workspaceRoot, projectA)
+    assert.equal(servers.find((s) => s.name === 'project-only').workspaceRoot, projectB)
   } finally {
     rmSync(root, { recursive: true, force: true })
   }
@@ -211,15 +208,13 @@ test('collectServers：用户级同名服务器不被项目级条目劫持', () 
 
 test('collectServers：项目独有服务器保持项目级作用域', () => {
   const root = mkdtempSync(join(tmpdir(), 'dsh-mcp-scope2-'))
-  const home = join(root, 'home')
   const project = join(root, 'project')
   try {
-    mkdirSync(home, { recursive: true })
     mkdirSync(join(project, '.cursor'), { recursive: true })
     writeFileSync(join(project, '.cursor', 'mcp.json'), JSON.stringify({
       mcpServers: { jetbrains: { type: 'http', url: 'http://localhost:64342/mcp' } },
     }))
-    const servers = collectServers([project], null, home, home)
+    const servers = collectServers([project], null)
     assert.equal(servers.length, 1)
     assert.equal(servers[0].name, 'jetbrains')
     assert.equal(servers[0].workspaceRoot, project)
@@ -274,7 +269,7 @@ const ALL_SERVERS = [
   { name: 'codegraph' },
 ]
 
-test('filterServersForWorkspaces：只挂用户级 + 当前活动工作区的项目级服务器', () => {
+test('filterServersForWorkspaces：只挂当前活动工作区的项目级服务器（外部挂载始终保留）', () => {
   const active = activeRootKeysFor([YUNLIU, YZLWORK], [YZLWORK])
   const names = filterServersForWorkspaces(ALL_SERVERS, active).map((s) => s.name)
   assert.deepEqual(names.sort(), ['codegraph', 'yzl-local'])
@@ -291,7 +286,7 @@ test('filterServersForWorkspaces：两个工作区都有会话时两边都挂（
 test('activeRootKeysFor：cwd 落在子目录时归到所属根，未知 cwd 不引入项目服务器', () => {
   const active = activeRootKeysFor([YUNLIU, YZLWORK], [`${YZLWORK}\\src\\deep`, 'C:\\Temp\\elsewhere'])
   assert.deepEqual([...active], [YZLWORK.toLowerCase()])
-  // 没有活动工作区时只挂用户级服务器
+  // 没有活动工作区时只保留没有 workspaceRoot 的外部挂载（官方/系统侧）
   const none = activeRootKeysFor([YUNLIU, YZLWORK], [])
   assert.deepEqual(filterServersForWorkspaces(ALL_SERVERS, none).map((s) => s.name), ['codegraph'])
 })

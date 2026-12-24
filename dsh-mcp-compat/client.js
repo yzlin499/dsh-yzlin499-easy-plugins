@@ -1,12 +1,12 @@
 // ═══════════════════════════════════════════════════════════════════════════
 // dsh-mcp-compat — Client 半侧（__ModuleLoader__ 静态格式，由 dsh-client-modules 提供）
 //
-// 设置卡片：注册进官方「插件」设置页（settings.plugin.item，keyed 插槽，以
-// Host 侧注册的 settings 命名空间 dsh-mcp-compat 为键）。
-// 配置读写走插件自己的 /mcp-compat/config 路由，Host 侧经 ctx.settings
-// 持久化到 ~/.dsh/settings.yaml。
+// 设置卡片：注册进官方「插件」页的 bundle 配置槽（plugins.bundle.config，key =
+// bundle 包名 dsh-mcp-compat），渲染在插件详情页的说明与组件列表之间。
+// 配置读写走插件自己的 /mcp-compat/config 路由，持久化到 <DSH home>/mcp-compat.json。
 //
-// 卡片内容：选择要扫描的 MCP 配置源（family：claude / cursor / opencode / codex）。
+// 卡片内容：项目级 MCP 配置源（family：claude / cursor / opencode / codex）+
+// 「默认关闭」两栏（整台服务器 / 单个系统工具）。用户级配置由官方 Connectors 页管理。
 // ═══════════════════════════════════════════════════════════════════════════
 window.__ModuleLoader__.load({
 	id: "dsh-mcp-compat",
@@ -65,6 +65,8 @@ window.__ModuleLoader__.load({
 			".mcp-gate-tag{flex:none;font-size:10px;line-height:1;padding:3px 6px;border-radius:999px;border:1px solid var(--dsw-alias-border-l2);color:var(--dsw-alias-label-tertiary)}",
 			".mcp-gate-tag.is-project{color:var(--dsw-alias-brand-primary);border-color:var(--dsw-alias-brand-primary)}",
 			".mcp-gate-tag.is-off{color:var(--dsw-alias-label-dimmed, var(--dsw-alias-label-tertiary));border-style:dashed}",
+			".mcp-gate-tag.is-default-off{color:#c98500;border-color:#c98500}",
+			".mcp-gate-server-hint{font-size:10.5px;line-height:1.4;color:var(--dsw-alias-label-tertiary);padding:0 2px 6px}",
 			".mcp-gate-server-actions{flex:none;margin-left:auto;display:flex;gap:6px}",
 			".mcp-gate-mini{background:transparent;border:1px solid var(--dsw-alias-border-l2);color:var(--dsw-alias-label-secondary);border-radius:6px;font-size:11px;line-height:1;padding:4px 8px;cursor:pointer}",
 			".mcp-gate-mini:hover{color:var(--dsw-alias-label-primary);border-color:var(--dsw-alias-border-l1)}",
@@ -174,8 +176,9 @@ window.__ModuleLoader__.load({
 			}
 
 			function SettingsCard() {
-				const [cfg, setCfg] = react.useState({ scanners: [], all: [], labels: {}, wsl: null, compat: true, autoForward: true, fwdStatus: "", loading: true, status: "" });
-				const [open, setOpen] = react.useState(false);
+				const [cfg, setCfg] = react.useState({ scanners: [], all: [], labels: {}, wsl: null, compat: true, autoForward: true, fwdStatus: "", servers: [], defaultOff: [], systemTools: [], defaultOffTools: [], loading: true, status: "" });
+				// 渲染在插件详情页里，默认展开（这里不是可折叠的列表卡片，而是该页的配置区）
+				const [open, setOpen] = react.useState(true);
 
 				react.useEffect(() => {
 					let alive = true;
@@ -193,6 +196,10 @@ window.__ModuleLoader__.load({
 								wsl: (d && d.wsl) || null,
 								compat: !!(d && d.wsl && d.wsl.compat),
 								autoForward: !!(d && d.wsl && d.wsl.autoForward),
+								servers: Array.isArray(d && d.servers) ? d.servers : [],
+								defaultOff: Array.isArray(d && d.defaultOffServers) ? d.defaultOffServers : [],
+								systemTools: Array.isArray(d && d.systemTools) ? d.systemTools : [],
+								defaultOffTools: Array.isArray(d && d.defaultOffTools) ? d.defaultOffTools : [],
 								status: "",
 							}));
 						})
@@ -212,12 +219,32 @@ window.__ModuleLoader__.load({
 					}));
 				};
 
+				// 「默认关闭的服务器」勾选：全局生效（所有工作区初始都不给模型看）
+				const toggleDefaultOff = (name) => {
+					setCfg((s) => ({
+						...s,
+						defaultOff: s.defaultOff.includes(name)
+							? s.defaultOff.filter((x) => x !== name)
+							: [...s.defaultOff, name],
+					}));
+				};
+
+				// 「默认关闭的系统工具」勾选：全局生效（单个工具名）
+				const toggleDefaultOffTool = (name) => {
+					setCfg((s) => ({
+						...s,
+						defaultOffTools: s.defaultOffTools.includes(name)
+							? s.defaultOffTools.filter((x) => x !== name)
+							: [...s.defaultOffTools, name],
+					}));
+				};
+
 				const save = () => {
 					setCfg((s) => ({ ...s, status: "保存中…" }));
 					fetch("/mcp-compat/config", {
 						method: "POST",
 						headers: { "content-type": "application/json" },
-						body: JSON.stringify({ scanners: cfg.scanners, wslCompat: cfg.compat, wslAutoForward: cfg.autoForward }),
+						body: JSON.stringify({ scanners: cfg.scanners, wslCompat: cfg.compat, wslAutoForward: cfg.autoForward, defaultOffServers: cfg.defaultOff, defaultOffTools: cfg.defaultOffTools }),
 					})
 						.then((r) => r.json())
 						.then((d) => {
@@ -225,7 +252,11 @@ window.__ModuleLoader__.load({
 								setCfg((s) => ({
 									...s,
 									scanners: Array.isArray(d.scanners) ? d.scanners : s.scanners,
-									status: "已保存，已按新配置重建挂载",
+									defaultOff: Array.isArray(d.defaultOffServers) ? d.defaultOffServers : s.defaultOff,
+									servers: Array.isArray(d.servers) ? d.servers : s.servers,
+									systemTools: Array.isArray(d.systemTools) ? d.systemTools : s.systemTools,
+									defaultOffTools: Array.isArray(d.defaultOffTools) ? d.defaultOffTools : s.defaultOffTools,
+									status: "已保存，立即生效",
 								}));
 							} else {
 								setCfg((s) => ({ ...s, status: (d && d.error) || "保存失败" }));
@@ -276,10 +307,10 @@ window.__ModuleLoader__.load({
 							react.createElement("span", { className: "mc-label" },
 								react.createElement("span", { className: "mc-name" }, (cfg.labels && cfg.labels[name]) || name),
 								react.createElement("span", { className: "mc-hint" },
-									name === "claude" ? "项目/用户级 .mcp.json（Claude Code 约定）" :
+									name === "claude" ? "项目级 .mcp.json（Claude Code 约定）" :
 									name === "cursor" ? "项目根 .cursor/mcp.json" :
-									name === "opencode" ? "项目根 opencode.json(.c) 与用户级 opencode.json" :
-									name === "codex" ? "项目/用户级 .codex/config.toml" : ""),
+									name === "opencode" ? "项目根 opencode.json(.c)（opencode 约定）" :
+									name === "codex" ? "项目级 .codex/config.toml（Codex 约定）" : ""),
 							),
 						),
 					),
@@ -289,7 +320,7 @@ window.__ModuleLoader__.load({
 					react.createElement("button", { className: "pc-head", onClick: () => setOpen((v) => !v) },
 						react.createElement("span", { className: "pc-head-text" },
 							react.createElement("span", { className: "pc-name" }, "MCP 兼容"),
-							react.createElement("span", { className: "pc-desc" }, "选择要扫描的 MCP 配置文件来源"),
+							react.createElement("span", { className: "pc-desc" }, "扫描来源 + 默认关闭（按服务器 / 按插件工具）"),
 						),
 						react.createElement(ChevronIcon, { className: "pc-chevron" + (open ? " pc-open" : "") }),
 					),
@@ -332,6 +363,67 @@ window.__ModuleLoader__.load({
 										),
 									)
 									: null,
+								// 默认关闭的服务器：全局生效（所有工作区初始都不给模型看）
+								react.createElement("div", { className: "mc-card" },
+									react.createElement("div", { className: "mc-item" },
+										react.createElement("span", { className: "mc-label" },
+											react.createElement("span", { className: "mc-name" }, "默认关闭的服务器"),
+											react.createElement("span", { className: "mc-hint" },
+												"勾选 = 该服务器的全部工具在所有工作区默认对模型不可见（省上下文）。需要时在工作区「MCP 工具…」里勾回来，或在右侧「MCP 管理」面板临时注入 / 手动调用。"),
+										),
+									),
+									cfg.servers.length === 0
+										? react.createElement("div", { className: "mc-item" },
+											react.createElement("span", { className: "mc-hint" }, "未发现 MCP 服务器（还没扫描到，或服务器都没连上）"),
+										)
+										: cfg.servers.map((server) => react.createElement("div", { className: "mc-item", key: server.name },
+											react.createElement("label", null,
+												react.createElement("input", {
+													type: "checkbox",
+													checked: cfg.defaultOff.includes(server.name),
+													onChange: () => toggleDefaultOff(server.name),
+												}),
+												react.createElement("span", { className: "mc-label" },
+													react.createElement("span", { className: "mc-name" }, server.name),
+													react.createElement("span", { className: "mc-hint" },
+														[
+															"用户级",
+															server.tools ? `${server.tools} 个工具` : "",
+															server.mounted ? "" : "未连接",
+														].filter(Boolean).join(" · ")),
+												),
+											),
+										)),
+								),
+								// 默认关闭的插件工具：全局生效（单个工具名；DSH 自带的工具不列出来）
+								react.createElement("div", { className: "mc-card" },
+									react.createElement("div", { className: "mc-item" },
+										react.createElement("span", { className: "mc-label" },
+											react.createElement("span", { className: "mc-name" }, "默认关闭的插件工具"),
+											react.createElement("span", { className: "mc-hint" },
+												"只列插件追加的工具（DSH 自带的始终启用，不在这里列出）。勾选 = 在所有工作区默认对模型不可见；工作区面板里可以按工作区勾回来。"),
+										),
+									),
+									cfg.systemTools.length === 0
+										? react.createElement("div", { className: "mc-item" },
+											react.createElement("span", { className: "mc-hint" }, "还没抓到插件追加的工具（先打开一个会话，或还没装带工具的插件）"),
+										)
+										: cfg.systemTools.map((tool) => react.createElement("div", { className: "mc-item", key: tool.name },
+											react.createElement("label", null,
+												react.createElement("input", {
+													type: "checkbox",
+													checked: cfg.defaultOffTools.includes(tool.name),
+													onChange: () => toggleDefaultOffTool(tool.name),
+												}),
+												react.createElement("span", { className: "mc-label" },
+													react.createElement("span", { className: "mc-name" }, tool.name),
+													tool.description
+														? react.createElement("span", { className: "mc-hint" }, String(tool.description).slice(0, 120))
+														: null,
+												),
+											),
+										)),
+								),
 								rows,
 								react.createElement("div", { className: "mc-foot" },
 									react.createElement("button", { className: "mc-btn", onClick: save, disabled: cfg.loading }, "保存"),
@@ -346,16 +438,15 @@ window.__ModuleLoader__.load({
 			// ── 工作区工具门控：右键菜单项 + 面板 ──────────────────────────────
 			// 入口：工作区行的右键 / 省略号菜单（官方 `workspace` 右键操作对象，
 			// 由 ui-workspace 声明：{ workspaceId, path, displayTitle }）。
-			// 面板：渲染进官方 `shell.overlay`（frame 级浮层），管理「当前工作区可见的
-			// dsh-mcp-compat 注入工具」——只控制本插件注入的 `mcp__<服务器>__*`，
-			// 不碰其它插件/内置工具。
+			// 面板：渲染进官方 `shell.overlay`（frame 级浮层），管理「当前工作区可管理的
+			// 工具」——MCP 服务器（含系统侧挂载的 rea 等）+ DSH 内置 / 其它插件工具。
 			const DICT = {
 				zh: {
 					menuLabel: "MCP 工具…",
 					title: "MCP 工具",
 					close: "关闭",
 					loading: "正在读取…",
-					empty: "当前工作区没有 dsh-mcp-compat 注入的工具",
+					empty: "当前工作区没有可管理的工具",
 					noTools: "该服务器暂未注册工具（可能未连接）",
 					project: "项目级",
 					user: "用户级",
@@ -372,12 +463,21 @@ window.__ModuleLoader__.load({
 					saveFailed: "保存失败",
 					readFailed: "读取失败",
 					staleHost: "Host 侧还是旧版本（没有 /mcp-compat/tools 接口）——请完全退出并重开 DSH",
-					legend: "取消勾选 = 该工具在此工作区对模型不可见，也不会被执行（跨会话持久化）",
+					legend: "取消勾选 = 该工具在此工作区对模型不可见，也不会被执行（跨会话持久化）；服务器标「默认关」时，勾选 = 只在本工作区启用",
+					// 分组 / 默认关
+					systemGroup: "插件工具",
+					systemTag: "系统",
+					systemHint: "只列插件追加的工具；DSH 自带的工具始终启用，不在这里列出",
+					defaultOff: "默认关",
+					defaultOffHint: "该服务器已设为默认关闭：勾选某个工具 = 只在本工作区启用它",
+					systemUnavailable: "当前没有活跃会话，暂时列不出插件工具；先打开一个会话再来。",
 					// 右侧栏「MCP 管理」面板
 					panelTitle: "MCP 管理",
 					panelGuide: "把平时不用的 MCP 工具临时注入当前会话，或直接手动调用并把结果写进对话",
 					panelEmpty: "当前工作区没有隐藏的 MCP 工具。\n在左侧工作区右键 →「MCP 工具…」里取消勾选，即可把工具收进这里。",
 					panelSearch: "搜索工具…",
+					toggleServerHint: "点击展开 / 收起该服务器的工具",
+					searchForcesExpand: "搜索时自动展开匹配的服务器",
 					inject: "注入",
 					injectOn: "已注入",
 					call: "调用",
@@ -431,7 +531,7 @@ window.__ModuleLoader__.load({
 					title: "MCP tools",
 					close: "Close",
 					loading: "Loading…",
-					empty: "This workspace has no tools injected by dsh-mcp-compat",
+					empty: "This workspace has no manageable tools",
 					noTools: "This server has no registered tools (not connected?)",
 					project: "project",
 					user: "user",
@@ -448,11 +548,20 @@ window.__ModuleLoader__.load({
 					saveFailed: "Save failed",
 					readFailed: "Read failed",
 					staleHost: "The Host plugin is still an older build (no /mcp-compat/tools route) — quit and reopen DSH",
-					legend: "Unchecked = hidden from the model and refused in this workspace (persisted across sessions)",
+					legend: "Unchecked = hidden from the model and refused in this workspace (persisted across sessions). For a server marked off by default, checked = enabled for this workspace only",
+					// grouping / default-off
+					systemGroup: "Plugin tools",
+					systemTag: "system",
+					systemHint: "Only plugin-added tools; DSH's own built-ins are always on and never listed here",
+					defaultOff: "off by default",
+					defaultOffHint: "This server is off by default: checking a tool enables it for this workspace only",
+					systemUnavailable: "No live session yet, so plugin tools aren't listed. Open a session first.",
 					panelTitle: "MCP manager",
 					panelGuide: "Temporarily inject rarely used MCP tools into this session, or call one directly and write the result into the chat",
 					panelEmpty: "No hidden MCP tools in this workspace.\nRight-click a workspace in the sidebar → \"MCP tools…\" and uncheck tools to collect them here.",
 					panelSearch: "Filter tools…",
+					toggleServerHint: "Expand / collapse this server's tools",
+					searchForcesExpand: "Searching expands matching servers automatically",
 					inject: "Inject",
 					injectOn: "Injected",
 					call: "Call",
@@ -562,9 +671,9 @@ window.__ModuleLoader__.load({
 				return value;
 			}
 
-			/** 面板：按服务器分组列出当前工作区可见的工具，取消勾选 = 禁用。 */
+			/** 面板：按服务器分组列出当前工作区可管理的工具，取消勾选 = 在本工作区禁用。 */
 			function McpToolsDialog({ request, onClose }) {
-				const [data, setData] = react.useState({ loading: true, error: "", servers: [] });
+				const [data, setData] = react.useState({ loading: true, error: "", servers: [], system: null, stored: { disabled: [], enabled: [] }, systemAvailable: true });
 				const [draft, setDraft] = react.useState(() => new Set());
 				const [busy, setBusy] = react.useState(false);
 				const [status, setStatus] = react.useState("");
@@ -577,17 +686,30 @@ window.__ModuleLoader__.load({
 
 				const applyData = (payload) => {
 					const servers = Array.isArray(payload?.servers) ? payload.servers : [];
+					const system = payload?.system && Array.isArray(payload.system.tools) ? payload.system : null;
+					const stored = {
+						disabled: Array.isArray(payload?.stored?.disabled) ? payload.stored.disabled : [],
+						enabled: Array.isArray(payload?.stored?.enabled) ? payload.stored.enabled : [],
+					};
 					const disabled = new Set();
 					for (const server of servers) {
 						for (const tool of (server.tools || [])) if (tool.disabled) disabled.add(tool.name);
 					}
-					setData({ loading: false, error: "", servers });
+					if (system) for (const tool of system.tools) if (tool.disabled) disabled.add(tool.name);
+					setData({
+						loading: false,
+						error: "",
+						servers,
+						system,
+						stored,
+						systemAvailable: payload?.systemAvailable === true,
+					});
 					setDraft(disabled);
 				};
 
 				react.useEffect(() => {
 					let alive = true;
-					setData({ loading: true, error: "", servers: [] });
+					setData({ loading: true, error: "", servers: [], system: null, stored: { disabled: [], enabled: [] }, systemAvailable: true });
 					requestJson("/mcp-compat/tools?workspacePath=" + encodeURIComponent(request.path))
 						.then((payload) => {
 							if (!alive) return;
@@ -636,15 +758,45 @@ window.__ModuleLoader__.load({
 					});
 				};
 				const setAllCollapsed = (value) => {
-					setCollapsed(value ? new Set(servers.map((server) => server.name)) : new Set());
+					setCollapsed(value ? new Set(groups.map((server) => server.name)) : new Set());
 				};
 				const save = () => {
 					setBusy(true);
 					setStatus(t("saving"));
+					// 由「当前可见 / 隐藏」的草稿推导两份**原始**名单：
+					//   disabled = 显式关掉的工具（含系统工具）
+					//   enabled  = 默认关服务器里被本工作区勾回来的工具
+					// 不在当前列表里的工具名（服务器离线等）原样保留，不会被这次保存抹掉。
+					const disabled = new Set(data.stored?.disabled || []);
+					const enabled = new Set(data.stored?.enabled || []);
+					for (const server of groups) {
+						for (const tool of (server.tools || [])) {
+							// 「默认关」既可能是整台服务器，也可能是设置里单独勾的某个工具
+							//（主要是系统工具）。两者语义一致：勾选 = 只在本工作区启用。
+							const off = server.defaultOff === true || tool.defaultOff === true;
+							const shown = !draft.has(tool.name);
+							if (off) {
+								if (shown) enabled.add(tool.name);
+								else enabled.delete(tool.name);
+								// 默认关的服务器不需要 disabled 记录；清掉旧记录，
+								// 免得以后取消「默认关」时工具还残留着被隐藏。
+								disabled.delete(tool.name);
+							} else {
+								// 非「默认关」的服务器：enabled 里不该留着它的工具
+								enabled.delete(tool.name);
+								if (shown) disabled.delete(tool.name);
+								else disabled.add(tool.name);
+							}
+						}
+					}
 					requestJson("/mcp-compat/tools", {
 						method: "POST",
 						headers: { "content-type": "application/json" },
-						body: JSON.stringify({ workspacePath: request.path, disabled: [...draft] }),
+						body: JSON.stringify({
+							workspacePath: request.path,
+							disabled: [...disabled],
+							enabled: [...enabled],
+						}),
 					})
 						.then((payload) => {
 							setBusy(false);
@@ -664,17 +816,25 @@ window.__ModuleLoader__.load({
 				};
 
 				const servers = data.servers || [];
+				// 系统工具组（DSH 内置 / 其它插件的工具）排在最前，MCP 服务器按名字排。
+				const groups = data.system ? [data.system, ...servers] : servers;
 				const q = query.trim().toLowerCase();
 				// 搜索时按名字/说明过滤工具；没有命中的服务器整块隐藏。
-				const visible = servers
+				const visible = groups
 					.map((server) => ({
 						...server,
 						tools: q
-							? (server.tools || []).filter((tool) => tool.name.toLowerCase().includes(q) || tool.description.toLowerCase().includes(q))
+							? (server.tools || []).filter((tool) => tool.name.toLowerCase().includes(q) || String(tool.description || "").toLowerCase().includes(q))
 							: (server.tools || []),
 					}))
 					.filter((server) => !q || server.tools.length > 0);
-				const showToolbar = !data.loading && !data.error && servers.length > 0;
+				const showToolbar = !data.loading && !data.error && groups.length > 0;
+				const groupLabel = (server) => (server.level === "system" ? t("systemGroup") : server.name);
+				const levelTag = (server) => {
+					if (server.level === "system") return t("systemTag");
+					return server.level === "project" ? t("project") : t("user");
+				};
+				const emptyText = (data.systemAvailable === false && groups.length === 0) ? t("systemUnavailable") : t("empty");
 				return react.createElement("div", {
 					className: "mcp-gate-backdrop",
 					onMouseDown: (event) => { if (event.target === event.currentTarget) onClose(); },
@@ -705,8 +865,8 @@ window.__ModuleLoader__.load({
 								? react.createElement("div", { className: "mcp-gate-empty" }, t("loading"))
 								: data.error
 									? react.createElement("div", { className: "mcp-gate-empty mcp-gate-error" }, data.error)
-									: servers.length === 0
-										? react.createElement("div", { className: "mcp-gate-empty" }, t("empty"))
+									: groups.length === 0
+										? react.createElement("div", { className: "mcp-gate-empty" }, emptyText)
 										: visible.length === 0
 											? react.createElement("div", { className: "mcp-gate-empty" }, t("noMatch"))
 											: visible.map((server) => {
@@ -718,12 +878,16 @@ window.__ModuleLoader__.load({
 															className: "mcp-gate-server-toggle",
 															onClick: () => toggleCollapsed(server.name),
 															"aria-expanded": open,
-															title: server.source || server.name,
+															title: server.source || groupLabel(server),
 														},
 															react.createElement(ChevronIcon, { className: "mcp-gate-chevron" + (open ? "" : " is-closed") }),
-															react.createElement("span", { className: "mcp-gate-server-name" }, server.name),
-															react.createElement("span", { className: "mcp-gate-tag" + (server.level === "project" ? " is-project" : "") },
-																server.level === "project" ? t("project") : t("user")),
+															react.createElement("span", { className: "mcp-gate-server-name" }, groupLabel(server)),
+															react.createElement("span", {
+																className: "mcp-gate-tag" + (server.level === "project" ? " is-project" : ""),
+															}, levelTag(server)),
+															server.defaultOff
+																? react.createElement("span", { className: "mcp-gate-tag is-default-off" }, t("defaultOff"))
+																: null,
 															server.mounted ? null : react.createElement("span", { className: "mcp-gate-tag is-off" }, t("offline")),
 															react.createElement("span", { className: "mcp-gate-count" },
 																`${disabledCount}/${(server.tools || []).length}`),
@@ -733,6 +897,12 @@ window.__ModuleLoader__.load({
 															react.createElement("button", { className: "mcp-gate-mini", onClick: () => setServer(server, false) }, t("disableAll")),
 														),
 													),
+													server.defaultOff || (server.tools || []).some((tool) => tool.defaultOff)
+														? react.createElement("div", { className: "mcp-gate-server-hint" }, t("defaultOffHint"))
+														: null,
+													server.level === "system"
+														? react.createElement("div", { className: "mcp-gate-server-hint" }, t("systemHint"))
+														: null,
 													open
 														? ((server.tools || []).length === 0
 															? react.createElement("div", { className: "mcp-gate-empty" }, t("noTools"))
@@ -744,6 +914,9 @@ window.__ModuleLoader__.load({
 																			checked: !draft.has(tool.name),
 																			onChange: () => toggleTool(tool.name),
 																		}),
+																		tool.defaultOff && !server.defaultOff
+																			? react.createElement("span", { className: "mcp-gate-tag is-default-off" }, t("defaultOff"))
+																			: null,
 																		react.createElement("span", { className: "mcp-gate-tool-text" },
 																			react.createElement("span", { className: "mcp-gate-tool-name" }, tool.name),
 																			tool.description
@@ -909,6 +1082,9 @@ window.__ModuleLoader__.load({
 				const [busy, setBusy] = react.useState(false);
 				const [status, setStatus] = react.useState("");
 				const [query, setQuery] = react.useState("");
+				// 服务器分组默认收起：右侧栏很窄，全部展开时一屏只看得到一两个工具。
+				// 记录「已展开」的服务器名；搜索时强制展开（否则命中项被折叠起来看不到）。
+				const [expanded, setExpanded] = react.useState(() => new Set());
 				// 正在填参数的工具 + 表单状态
 				const [calling, setCalling] = react.useState(null);
 				const [fields, setFields] = react.useState([]);
@@ -1083,6 +1259,16 @@ window.__ModuleLoader__.load({
 							: (server.tools || []),
 					}))
 					.filter((server) => server.tools.length > 0);
+				const isExpanded = (name) => q !== "" || expanded.has(name);
+				const toggleExpanded = (name) => setExpanded((prev) => {
+					const next = new Set(prev);
+					if (next.has(name)) next.delete(name);
+					else next.add(name);
+					return next;
+				});
+				const expandAll = () => setExpanded(new Set(visible.map((server) => server.name)));
+				const collapseAll = () => setExpanded(new Set());
+				const allExpanded = visible.length > 0 && visible.every((server) => expanded.has(server.name));
 				// ── 快捷卡片：固定参数 + 动态参数，点开即调，预览后发送 ──
 				const toolLabel = (name) => String(name || "").replace(/^mcp__/, "").replace(/__/g, " / ");
 				const openCard = (card) => {
@@ -1567,6 +1753,12 @@ window.__ModuleLoader__.load({
 						}),
 						react.createElement("button", {
 							className: "mcp-gate-mini",
+							onClick: allExpanded ? collapseAll : expandAll,
+							disabled: visible.length === 0 || q !== "",
+							title: q !== "" ? t("searchForcesExpand") : (allExpanded ? t("collapseAll") : t("expandAll")),
+						}, allExpanded ? t("collapseAll") : t("expandAll")),
+						react.createElement("button", {
+							className: "mcp-gate-mini",
 							onClick: () => applyInject([]),
 							disabled: busy || injectedCount === 0,
 						}, t("clearAll")),
@@ -1599,16 +1791,25 @@ window.__ModuleLoader__.load({
 										? react.createElement("div", { className: "mcp-panel-empty" }, t("noMatch"))
 										: visible.map((server) => react.createElement("section", { className: "mcp-panel-server", key: server.name },
 											react.createElement("div", { className: "mcp-panel-server-head", title: server.source || server.name },
-												react.createElement("span", { className: "mcp-gate-server-name" }, server.name),
-												react.createElement("span", { className: "mcp-gate-tag" + (server.level === "project" ? " is-project" : "") },
-													server.level === "project" ? t("project") : t("user")),
+												react.createElement("button", {
+													className: "mcp-gate-server-toggle",
+													onClick: () => toggleExpanded(server.name),
+													"aria-expanded": isExpanded(server.name),
+													title: t("toggleServerHint"),
+												},
+													react.createElement(ChevronIcon, { className: "mcp-gate-chevron" + (isExpanded(server.name) ? "" : " is-closed") }),
+													react.createElement("span", { className: "mcp-gate-server-name" }, server.name),
+													react.createElement("span", { className: "mcp-gate-tag" + (server.level === "project" ? " is-project" : "") },
+														server.level === "project" ? t("project") : t("user")),
+												),
+												react.createElement("span", { className: "mcp-gate-count" }, `${server.tools.length}`),
 												react.createElement("button", {
 													className: "mcp-gate-mini mcp-server-toggle" + (server.tools.every((tool) => tool.injected) ? " is-on" : ""),
 													onClick: () => toggleServer(server),
 													disabled: busy || server.tools.length === 0,
 												}, server.tools.every((tool) => tool.injected) ? t("clearServer") : t("injectServer")),
 											),
-											server.tools.map((tool) => react.createElement("div", { className: "mcp-panel-tool", key: tool.name },
+											!isExpanded(server.name) ? null : server.tools.map((tool) => react.createElement("div", { className: "mcp-panel-tool", key: tool.name },
 												react.createElement("div", { className: "mcp-panel-tool-name" }, tool.name),
 												tool.description ? react.createElement("div", { className: "mcp-panel-tool-desc" }, tool.description) : null,
 												react.createElement("div", { className: "mcp-panel-actions" },
@@ -1717,12 +1918,13 @@ window.__ModuleLoader__.load({
 				(props) => react.createElement(McpManagerView, { ...props }),
 			)), "mcp-compat: sidebar tab body");
 
-			ctx.slots.inject("settings.plugin.item", () => ctx.slots.register({
-				name: "settings.plugin.item",
+			// 全局设置卡片：注册进官方「插件」页的 bundle 配置槽
+			// （`plugins.bundle.config`，以 bundle 的包名为 key），渲染在该 bundle 详情页
+			// 的说明与组件列表之间——和官方插件（shell / agent-loop / subagent / web-search）
+			// 的配置页同一套机制。
+			ctx.slots.inject("plugins.bundle.config", () => ctx.slots.register({
+				name: "plugins.bundle.config",
 				key: "dsh-mcp-compat",
-				id: "mcp-compat-settings",
-				order: 10,
-				label: "MCP 兼容",
 			}, SettingsCard));
 
 			// 仅供 test/ 使用：参数表单的纯逻辑（不参与运行时契约）。
@@ -1734,12 +1936,6 @@ window.__ModuleLoader__.load({
 		return module.exports;
 	}
 });
-
-
-
-
-
-
 
 
 

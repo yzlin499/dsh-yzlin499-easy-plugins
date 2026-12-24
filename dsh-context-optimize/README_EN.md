@@ -5,11 +5,55 @@ every plugin of the shipped `standard` preset and replaces only the **compaction
 backend**: instead of an eight-section prose summary, an earlier span of history is
 folded into a **single card** that the model can ask about, expand, and actually read back.
 
-> Status: **v0.6.0 preview**. The theme of this release is "retrieval must be real":
-> model-visible output, session ownership, cross-restart archives and superseded
-> constraints were all fixed; the card gained "Conclusions" and verbatim "Evidence";
-> and `/fold-tree` folds once and hands the whole fold tree to a fresh agent for audit.
+> Status: **v0.6.2**. 0.6.2 lowers the automatic fold threshold from the official
+> default 80% to **25%**, keeping about 16% of recent history verbatim; for a 1M
+> window with a 300K output reservation it folds around 250K tokens instead of
+> waiting past 60%. The sidebar "Context outline" shows the auto-fold threshold,
+> trigger, and tool-step gate.
+>
+> The theme of 0.6.0 was "retrieval must be real": model-visible
+> output, session ownership, cross-restart archives and superseded constraints were all
+> fixed; the card gained "Conclusions" and verbatim "Evidence"; and `/fold-tree` folds
+> once and hands the whole fold tree to a fresh agent for audit.
 > See [the 0.6.0 write-up](../Docs/context-optimize/实现-v0.6-取回与诊断.md) (Chinese).
+
+## Compatibility (read this first after a DSH upgrade)
+
+This plugin declares an **agent preset** that lists the shipped `standard` preset's
+plugins row by row. When DSH renames or removes one of those packages, the row becomes
+a dead reference — and it fails **silently**:
+
+- the "Context Optimize" mode disappears from the mode selector entirely;
+- the Host plugin list still reports `context-optimize-host` and
+  `preset-context-optimize` as `active`;
+- `dsh --dump-config` still prints the stale package name verbatim.
+
+**That is exactly what 0.6.0 and earlier did**: DSH `0.2.3-alpha.2` renamed
+`@deepseek-ai/dsh-tool-office` to `@deepseek-ai/dsh-tool-document`, the preset kept
+the old name, and the whole mode vanished.
+
+What `0.6.1` changes (checked against DSH `0.3.0-rc.1`'s `standard.patch.yml`):
+
+| Row | Change |
+|---|---|
+| `tool-document` | `tool-office` / `@deepseek-ai/dsh-tool-office` becomes `@deepseek-ai/dsh-tool-document` (the `office_*` tools become `document_*`) |
+| `tool-cordis` | **added**: the shipped standard preset includes `cordis_inspect` (runtime inspection of services, events and slot contracts) and this mode was missing it |
+| `tool-fs` | **drops** `applyPatch: false`: since DSH `0.2.3-alpha.2` `applyPatch` defaults to `edit`, so pinning it to `false` cost this mode the `apply_patch` tool |
+
+After a DSH upgrade, run the sentinel (it relaunches itself under Electron, because only
+Electron's `fs` can read `app.asar`):
+
+```powershell
+cd dsh-context-optimize
+npm run check:preset     # resolves every preset package name and diffs row ids against the shipped standard.patch.yml
+```
+
+> Known gap: this preset's `skill-filesystem` row does **not** set `customSkillDirs`, so
+> the DSH-bundled skills (`dsh-doc`, `dsh-upgrade-plugin`, …) are not offered in this
+> mode. The shipped row computes that path with `!!js` + `baseUrl`, which fails to
+> evaluate across bundles and would take the mode down with it; losing the bundled
+> skills is the cheaper trade. Change `cordis.patch.yml` and verify composition if you
+> want them back.
 
 ## Why
 
@@ -30,7 +74,7 @@ This mode instead:
   open items, while files, commands, errors, evidence lines and dead ends are
   **extracted deterministically by code**;
 - **gates folding**: the first fold always passes, later folds require another N tool
-  steps (default 6).
+  steps (default 3), while the pressure threshold itself defaults to 25% of the window.
 
 ## `/fold-tree`: fold now, then audit the whole tree
 
@@ -149,7 +193,8 @@ module cache is process-wide.)
 The plugin adds **a page of its own to the sidebar** (registered through
 `dsh-better-sidebar`'s `ctx.betterSidebar.registerTab`, the same API its built-in pages use):
 
-- a summary line: `N spans folded · X tok · Y nodes`;
+- a summary line: `N spans folded · X tok · Y nodes`, followed by the auto-fold
+  threshold (default 25%) and verbatim retention (about 16%);
 - a vertical axis, one node per fold: `48.2K tok · 546 nodes · 20:31`, tagged with the trigger
   (pressure / overflow recovery);
 - a gate countdown: `N more tool steps before the next fold`, or `foldable now (N tool steps)`.
@@ -167,9 +212,9 @@ client-side guess. Unknown values render as `—`.
 ## How it works
 
 ```
-agent/pre-step ──> official pressure check (default W×0.8)  or  a queued fold_context
+agent/pre-step ──> pressure check (this package defaults to W×0.25, keeping 16% verbatim)  or  a queued fold_context
                      │
-                     ├─ admission gate: ≥6 tool steps since the last fold? (first fold / explicit request always)
+                     ├─ admission gate: ≥3 tool steps since the last fold? (first fold / explicit request always)
                      ├─ range selection (official: oldest balanced span; node 0 is never shadowed)
                      ├─ drop the system prompt the host prepends; archive only the real conversation
                      ├─ cruise call (low effort) → claim + conclusions + open items
@@ -200,17 +245,23 @@ On the `context-optimize-compaction` row in `cordis.patch.yml`:
 
 | Field | Default | Meaning |
 |---|---|---|
-| `minToolStepsBetweenFolds` | `6` | Tool steps required between folds; `0` disables the gate |
+| `thresholdRatio` | `0.25` | Auto-fold pressure fraction of the context window; official default is `0.8`, this package uses 25% |
+| `retainRatio` | `0.16` | Recent verbatim tail fraction (of `W - output reservation`); official default |
+| `headroomTokens` | `65536` | Extra pressure headroom beyond the output reservation; official default |
+| `compactionRetries` | `1` | Extra attempts when still above threshold; official default |
+| `minToolStepsBetweenFolds` | `3` | Tool steps required between folds; `0` disables the gate |
 | `cruiseProvider` / `cruiseModel` | `''` | Route used to write the card; empty follows the routed request |
 | `maxTokens` | `2000` | Card output cap (a card is far smaller) |
 | `cardBudgetTokens` | `400` | Card render budget; detail is dropped in a fixed order above it |
 | `locale` | `zh` | Card language: `zh` / `en` |
-| `retrievalTools` | `true` | Render the "Retrieve" section (needs the ask/expand tools) |
+| `retrievalTools` | `true` | Render the "Retrieve" section (needs `ask_folded` / `expand_folded`) |
 | `persist` | `true` | Write the disk archive; `false` keeps memory only (tests) |
 | `spansRoot` | `''` | Archive root; empty derives it from `DSH_HOME` |
 
-Thresholds and retention (`thresholdRatio`, `retainRatio`, …) keep the official
-defaults and are not exposed by this package yet.
+Automatic folds use the official `BasicCompactionEngine` pressure path; this
+package forwards `thresholdRatio` / `retainRatio` / `headroomTokens` /
+`compactionRetries` to it. With a 1M window and a 300K output reservation the
+threshold is min(1M×25%, 1M−300K−64K) = 250K tokens.
 
 ## Known limits
 
@@ -234,6 +285,7 @@ defaults and are not exposed by this package yet.
 ## Design notes
 
 - [实现-v0.6-取回与诊断.md](../Docs/context-optimize/实现-v0.6-取回与诊断.md) (Chinese)
+- [实现-v0.6.2-高频自动折叠.md](../Docs/context-optimize/实现-v0.6.2-高频自动折叠.md) (Chinese)
 - [审核-v0.5.0-折叠架构与更新建议.md](../Docs/context-optimize/审核-v0.5.0-折叠架构与更新建议.md) (Chinese)
 - [设计-v0.5-四层与交接检查.md](../Docs/context-optimize/设计-v0.5-四层与交接检查.md) (Chinese)
 - [设计-分层折叠与巡航.md](../Docs/context-optimize/设计-分层折叠与巡航.md) (Chinese)

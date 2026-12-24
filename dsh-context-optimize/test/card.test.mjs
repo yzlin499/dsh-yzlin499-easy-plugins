@@ -72,7 +72,8 @@ test('renderCard 默认不渲染取回段；retrieval 打开后才出现', () =>
   assert.ok(!renderCard(facts, { budget: 2000 }).includes('## 取回'))
   const withTools = renderCard(facts, { retrieval: true, budget: 2000 })
   assert.ok(withTools.includes('## 取回'))
-  assert.ok(withTools.includes('ask ep_'))
+  assert.ok(withTools.includes('ask_folded(spanId="ep_'))
+  assert.ok(withTools.includes('expand_folded(spanId="ep_'))
 })
 
 test('renderCard 缺 claim 时不崩，用占位符替身', () => {

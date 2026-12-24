@@ -1,21 +1,22 @@
 // ═══════════════════════════════════════════════════════════════════════════
 // dsh-mcp-compat — Host 半侧（ESM 模块，由 cordis loader 挂载）
 //
-// 自动读取各主流 Agent 的 MCP 配置，把每个 MCP 服务器挂载为一个
+// 自动读取各主流 Agent 的**项目级** MCP 配置，把每个 MCP 服务器挂载为一个
 // dsh-mcp-client 实例（复用官方 MCP SDK：会话、重连、工具注册、命名）。
 //
-// 支持的配置来源（按优先级，先出现者胜）：
-//   项目级（每个 workspace 根目录）：
+// 支持的配置来源（每个 workspace 根目录；同名时先出现者胜）：
 //     .mcp.json             —— Claude Code / Codex / Cursor 约定（mcpServers）
 //     opencode.json/.jsonc  —— opencode 约定（mcp 键，command 数组 / url）
 //     .cursor/mcp.json      —— Cursor 约定（同 mcpServers）
 //     .codex/config.toml    —— Codex 约定（[mcp_servers.<name>]）
-//   用户级（$HOME）：
-//     ~/.mcp.json  ~/.codex/config.toml  ~/.config/opencode/opencode.json
+//
+// 用户级（$HOME 下）的 MCP 配置由官方 Connectors 页承担（插件 → Connectors →
+// 添加 MCP 服务器 / 导入 MCP 服务器），本插件不再重复扫描，避免两套挂载抢同一个
+// serverName。
 //
 // 变更时自动重扫：配置文件 fs.watch + 新会话事件（session/created）触发。
 // ═══════════════════════════════════════════════════════════════════════════
-import { existsSync, readFileSync, watch, writeFileSync, renameSync, mkdirSync } from 'node:fs'
+import { existsSync, readFileSync, readdirSync, watch, writeFileSync, renameSync, mkdirSync } from 'node:fs'
 import { randomUUID } from 'node:crypto'
 import { isAbsolute, join, resolve, delimiter, sep, dirname } from 'node:path'
 import { connect as tcpConnect, createServer as createTcpServer } from 'node:net'
@@ -30,9 +31,18 @@ const execFileP = promisify(execFile)
 export const name = 'mcp-compat'
 // loader：经 loader 自己的解析拿 dsh-mcp-client（bundle 源目录在项目里，
 // 顶层裸 import '@deepseek-ai/dsh-mcp-client' 会按源目录解析失败）
-export const inject = ['workspaceRegistry', 'loader', 'tools', 'agents', 'commands', 'webServer', 'sessions', 'llm']
+//
+// workspaceRegistry 与 webServer 都是**可选**服务：它们只由 dsh-web-app 的组合提供，
+// acp / headless / sdk 这类无 UI 的 profile 没有。硬 inject 会让插件在这些 profile 上
+// 永远 pending（一个工具都挂不上），所以这里只保留真正必需的 Host 服务；
+// workspaceRoots() 取不到注册表时退化成空列表（sync() 改用在线会话 cwd 当项目根），
+// 右侧栏 / 工作区门控路由用 ctx.inject 等 webServer 出现后再注册。
+export const inject = ['loader', 'tools', 'agents', 'commands', 'sessions', 'llm']
 
-const log = (...a) => console.log('[mcp-compat]', ...a)
+// ACP profile 的 stdout 属于 JSON-RPC 协议（ndjson），任何 console.log 都会被客户端判成
+// AcpProtocolParseError，导致 initialize 直接失败。日志一律走 stderr：Web/Desktop 一样能在
+// 终端看到，ACP 客户端则只会把它当普通日志。
+const log = (...a) => console.error('[mcp-compat]', ...a)
 const reportedInvalidCommands = new Set()
 
 // 「发了不管」的异步收口。host 进程里未处理的 promise rejection 是**致命**错误
@@ -582,80 +592,410 @@ const mergeDeny = (projectDeny, workspaceDeny, known) => {
   return out
 }
 
-// 列出某工作区「可见的 dsh-mcp-compat 注入工具」——面板的数据源（纯函数，便于单测）。
-// 可见性口径与限制口径一致：用户级服务器全局可见；项目级服务器只在 cwd 属于其根时可见。
-//   servers   当前挂载的服务器（name / transport / workspaceRoot / source）
-//   schemas   注册表里的工具定义
-//   entries   settings 里的工作区禁用条目
-//   isMounted 该服务器当前是否已连接（只影响展示标记）
-const describeWorkspaceTools = (servers, schemas, entries, workspacePath, roots, isMounted = () => false) => {
-  const disabled = new Set(disabledToolsFor(entries, workspacePath, roots))
-  const list = []
-  for (const server of servers || []) {
-    if (server.workspaceRoot && !cwdInWorkspace(workspacePath, server.workspaceRoot)) continue
-    const prefix = `mcp__${server.name}__`
-    const tools = (schemas || [])
-      .filter((schema) => schema && typeof schema.name === 'string' && schema.name.startsWith(prefix))
-      .map((schema) => ({
-        name: schema.name,
-        description: String(schema.description || ''),
-        disabled: disabled.has(schema.name),
-      }))
-      .sort((a, b) => a.name.localeCompare(b.name))
-    list.push({
-      name: server.name,
-      transport: server.transport,
-      level: server.workspaceRoot ? 'project' : 'user',
-      workspaceRoot: server.workspaceRoot || null,
-      source: server.source || '',
-      mounted: isMounted(server.name) === true,
-      tools,
+// ── 隐藏服务器的提示词清理 ──
+// 官方 dsh-mcp-resources 会往系统提示词里插一段 "MCP resource servers"（列出当前
+// scope 里所有已注册的 MCP 资源服务器名），官方 dsh-mcp-client 还会给每个服务器插
+// 一段 "mcp:<server>" 的 instructions。这些提示词不受 tools.restrict 影响：
+// 即使把一个服务器的工具全部隐藏了，它的名字仍会留在提示词里。
+// 下面的纯函数在 system-prompt/assemble 瀑布流里把「当前 agent 看不到任何该服务器工具」
+// 的服务器名从资源列表里剔除，并把它的 instructions 段清空；工具本身仍保持挂载，
+// 面板里启用 / 注入后即可重新出现。
+const filterMcpResourceServersText = (text, isHidden) => {
+  if (typeof text !== 'string' || text === '') return text
+  const m = /([\s\S]*?as the server argument:\s*)(\[[^\n]*\])(\.?)\s*$/.exec(text)
+  if (!m) return text
+  let names
+  try { names = JSON.parse(m[2]) } catch { return text }
+  if (!Array.isArray(names) || !names.every((name) => typeof name === 'string')) return text
+  const kept = names.filter((name) => !isHidden(name))
+  if (kept.length === names.length) return text
+  if (kept.length === 0) return ''
+  return m[1] + JSON.stringify(kept) + m[3]
+}
+const hideDisabledMcpPromptSections = (sections, isHidden) => {
+  let changed = false
+  for (const section of sections || []) {
+    if (!section || typeof section.name !== 'string') continue
+    if (section.name === 'mcp-resource-servers') {
+      const next = filterMcpResourceServersText(section.text, isHidden)
+      if (next !== section.text) { section.text = next; changed = true }
+    } else if (section.name.startsWith('mcp:') && typeof section.text === 'string') {
+      const server = section.name.slice('mcp:'.length)
+      if (server && section.text !== '' && isHidden(server)) { section.text = ''; changed = true }
+    }
+  }
+  return changed
+}
+
+// ── 工具名 → 服务器名（`mcp__<服务器>__<工具>`）──
+// 非 MCP 工具（DSH 内置 / 其它插件注册的）不属于任何服务器，面板统一归到「系统工具」组。
+// 只按前缀切分，不依赖「这个服务器是不是本插件挂的」——rea 这类由系统侧挂载的 MCP
+// 服务器同样能被识别、被关掉。
+const MCP_PREFIX = 'mcp__'
+const serverOfTool = (name) => {
+  if (typeof name !== 'string' || !name.startsWith(MCP_PREFIX)) return null
+  const cut = name.indexOf('__', MCP_PREFIX.length)
+  if (cut <= MCP_PREFIX.length) return null
+  return name.slice(MCP_PREFIX.length, cut)
+}
+// 面板里「系统工具」组的稳定 id（不是真实服务器名，不会和 MCP 服务器撞名）。
+const SYSTEM_GROUP = '__system__'
+// 官方 mcp-manager（Connectors 页 / profile 行）挂载的服务器在面板里的来源标记。
+// 它们不在本插件的挂载表里，但同样以 `mcp__<名>__` 出现，必须一起管理。
+const OFFICIAL_SOURCE = '官方 Connectors'
+
+// ── DSH 自带（官方）工具名单 ───────────────────────────────────────────────
+// 「能关掉的系统工具」只应该有**插件追加**的；DSH 安装自带的内置工具一律默认给、不列出来。
+// 工具注册表本身没有 owner 字段（ToolDefinition 只有 name/description/parameters/output/
+// execute…），所以换一条路：扫**安装目录**里 `@deepseek-ai/*` 各包发出的主模块，把
+// `defineTool({ name: … })` / `ctx.tools.register({ name: … })` 里的工具名抓出来。
+//   · 名字可能来自常量（`name: EXIT_PLAN_MODE`）：解析同文件的 `const` 字面量；
+//   · 名字可能来自配置默认值（`name: toolName` + `toolName: z.string().default('subagent')`）：
+//     解析该默认值；
+//   · 官方 preset 里配置驱动的名字（`toolName: subagent_fork`）另从 presets/*.yaml 补。
+// 只读、无副作用；扫不到时退回种子名单（种子为空 = 不隐藏任何工具，退化成旧行为）。
+// 种子是 DSH 0.3.0-rc.1 的实际扫描结果，只当兜底；扫描成功时以扫描结果为准。
+// 注意 DSH 0.2.3-alpha.2 把 office_* 改名为 document_*（dsh-tool-document）。
+const SEED_OFFICIAL_TOOLS = [
+  'apply_patch', 'ask_user_question', 'bash', 'cordis_inspect_list', 'cordis_inspect_query',
+  'create_goal', 'create_worktree', 'document_convert', 'document_recalculate', 'document_render',
+  'edit', 'exit_plan_mode', 'get_goal', 'glob', 'grep',
+  'interrupt_agent', 'job_kill', 'job_list', 'job_output', 'list_agents', 'list_mcp_resource_templates',
+  'list_mcp_resources', 'list_subagent_models', 'load_workspace_dependencies',
+  'plugin_manager', 'plugin_market', 'present', 'propose_action',
+  'pwsh', 'ralph', 'read', 'read_image', 'read_mcp_resource', 'schedule_create', 'schedule_edit',
+  'schedule_list', 'schedule_view', 'send_message', 'session_event_read', 'session_event_search',
+  'session_event_trace', 'session_search', 'session_trace', 'skill', 'str_replace_editor', 'subagent',
+  'subagent_fork', 'team_task_create', 'team_task_get', 'team_task_list', 'team_task_update',
+  'terminal_close', 'terminal_list', 'terminal_open', 'terminal_read', 'terminal_send', 'terminal_signal',
+  'todo_write', 'update_goal', 'user_terminal_list', 'user_terminal_read', 'wait_agent', 'web_fetch',
+  'web_search', 'workflow', 'working_directory', 'write',
+]
+
+// 从一个模块源码里抽它可能注册的工具名（纯函数，便于单测）。
+const extractToolNames = (source) => {
+  const names = new Set()
+  if (typeof source !== 'string' || source === '') return names
+  // `const NAME = "literal"`：`name: NAME` 这种常量间接写法
+  const consts = new Map()
+  for (const m of source.matchAll(/(?:const|let|var)\s+([A-Za-z_$][\w$]*)\s*=\s*["']([A-Za-z0-9_.-]+)["']/g)) consts.set(m[1], m[2])
+  // `toolName: z.string().default("subagent")`：配置驱动的工具名
+  const defaults = new Map()
+  for (const m of source.matchAll(/([A-Za-z_$][\w$]*)\s*:\s*z\s*\.\s*string\s*\(\s*\)\s*\.\s*default\s*\(\s*["']([A-Za-z0-9_.-]+)["']\s*\)/g)) defaults.set(m[1], m[2])
+  for (const m of source.matchAll(/defineTool\s*\(|\btools\s*\.\s*register\s*\(/g)) {
+    // 工具名通常在定义对象开头 400 字符内出现（参数 schema 在后面）
+    const window = source.slice(m.index, m.index + 400)
+    const literal = /\bname\s*:\s*(["'])([A-Za-z0-9_.-]+)\1/.exec(window)
+    if (literal) {
+      names.add(literal[2])
+      continue
+    }
+    const identifier = /\bname\s*:\s*([A-Za-z_$][\w$]*)\b/.exec(window)
+    if (identifier) {
+      const value = consts.get(identifier[1]) || defaults.get(identifier[1])
+      if (value) names.add(value)
+    }
+  }
+  return names
+}
+
+// 从「@deepseek-ai 包目录」扫出官方包注册的工具名。rootHint 是最可靠的候选
+// （Host 侧 `profileContext.installAnchor` 指向运行中的 DSH 包），env 兜底。
+const scanOfficialToolNames = (rootHint = '') => {
+  const out = new Set()
+  const add = (source) => {
+    for (const name of extractToolNames(source)) out.add(name)
+  }
+  const candidates = []
+  if (typeof rootHint === 'string' && rootHint !== '') candidates.push(rootHint)
+  const envAnchor = process.env.DSH_INSTALL_DIR
+  if (envAnchor) candidates.push(dirname(envAnchor))
+  let root = ''
+  for (const candidate of candidates) {
+    try {
+      const names = readdirSync(candidate)
+      if (names.some((name) => name.startsWith('dsh-'))) {
+        root = candidate
+        break
+      }
+    } catch {}
+  }
+  if (root === '') return out
+  let entries = []
+  try {
+    entries = readdirSync(root, { withFileTypes: true })
+  } catch {
+    return out
+  }
+  for (const entry of entries) {
+    if (typeof entry.name !== 'string' || !entry.name.startsWith('dsh-')) continue
+    if (!entry.isDirectory() && !entry.isSymbolicLink()) continue
+    const dir = join(root, entry.name)
+    let main = 'lib/index.js'
+    try {
+      const pkg = JSON.parse(readFileSync(join(dir, 'package.json'), 'utf8'))
+      if (typeof pkg.main === 'string' && pkg.main !== '') main = pkg.main
+    } catch {}
+    try { add(readFileSync(join(dir, main), 'utf8')) } catch {}
+    // 少数包把工具放在独立子模块里（plugin-manager / plugin-market 的 lib/types/tools.js）
+    try { add(readFileSync(join(dir, 'lib', 'types', 'tools.js'), 'utf8')) } catch {}
+  }
+  // 官方 preset 里配置驱动的工具名（同一个包可以按 config 发出不同名字的工具）
+  for (const preset of ['standard', 'ptc', 'minimal', 'cordis']) {
+    try {
+      const source = readFileSync(join(root, 'dsh-web-app', 'presets', preset + '.patch.yml'), 'utf8')
+      for (const m of source.matchAll(/toolName:\s*['"]?([A-Za-z0-9_.-]+)/g)) out.add(m[1])
+    } catch {}
+  }
+  return out
+}
+
+// 某个工作区被**显式启用**的工具名。语义：默认关闭的服务器（store.defaultOffServers）
+// 里，用户在这个工作区勾回来的工具——它们是「默认关」的例外名单。
+const enabledToolsFor = (entries, cwd, roots) => {
+  const key = workspaceKeyOf(cwd, roots)
+  if (!key) return []
+  const hit = (entries || []).find((entry) => entry && pathKey(entry.path) === key)
+  if (!hit || !Array.isArray(hit.enabled)) return []
+  return hit.enabled.filter((name) => typeof name === 'string' && name !== '')
+}
+
+// 「默认关闭」策略：两个维度——整台 MCP 服务器（servers）与单个工具（tools）。
+// 单个工具维度主要给系统工具（内置 / 其它插件）用，MCP 服务器一般整台关更省事。
+// 两者都只是「默认」：工作区条目里的 enabled 可以把它们勾回来。
+const DEFAULT_OFF = () => ({ servers: [], tools: [] })
+
+// 「默认关闭」涉及的**全部工具名**（按当前 schema 集合展开；服务器 / 工具离线时它的名字
+// 自然不在集合里，但存储里的名字不删，等它重新出现继续生效）。
+const defaultOffToolNames = (schemas, policy) => {
+  const out = new Set()
+  const servers = new Set((policy && policy.servers ? policy.servers : []).filter((name) => typeof name === 'string' && name !== ''))
+  const tools = new Set((policy && policy.tools ? policy.tools : []).filter((name) => typeof name === 'string' && name !== ''))
+  if (!servers.size && !tools.size) return out
+  for (const schema of schemas || []) {
+    const name = schema && schema.name
+    if (typeof name !== 'string' || name === '') continue
+    if (tools.has(name)) {
+      out.add(name)
+      continue
+    }
+    const server = serverOfTool(name)
+    if (server && servers.has(server)) out.add(name)
+  }
+  return out
+}
+
+// 工作区生效的「对模型不可见」集：
+//   显式禁用（workspaceTools[].disabled）∪ 默认关闭（服务器整台 / 单个工具）
+//   再减去显式启用（workspaceTools[].enabled）。
+// 注意 enabled 只对「当前仍是默认关」的工具生效：服务器 / 工具一旦取消「默认关」，
+// 残留的 enabled 记录不应把用户后来显式禁用的工具又放出来。
+const hiddenToolsForWorkspace = (entries, policy, schemas, cwd, roots) => {
+  const hidden = new Set(disabledToolsFor(entries, cwd, roots))
+  const offTools = defaultOffToolNames(schemas, policy)
+  for (const name of offTools) hidden.add(name)
+  for (const name of enabledToolsFor(entries, cwd, roots)) {
+    if (offTools.has(name)) hidden.delete(name)
+  }
+  return hidden
+}
+
+// 用户级 MCP 服务器（含官方 mcp-manager 挂载、本插件没挂的那些）——设置卡片
+// 「默认关闭的服务器」的数据源。先按当前工具集前缀推导（能拿到工具数），再把官方管理器
+// 里**当前没有已注册工具**的服务器补进来（停用 / 未连接 / 冷启动时也要能勾选默认关）。
+// 项目级服务器（本插件按 workspace 挂载的）不进设置卡片：它们只属于某个工作区，
+// 由「右键工作区 → MCP 工具…」按工作区管理。
+const listServers = (schemas, mounts, policy, isMounted = () => false, officials = []) => {
+  const off = new Set((policy && policy.servers ? policy.servers : []).filter((name) => typeof name === 'string' && name !== ''))
+  const mountOf = (name) => (mounts || []).find((mount) => mount && mount.name === name) || null
+  const officialOf = (name) => (officials || []).find((official) => official && official.name === name) || null
+  const groups = new Map()
+  for (const schema of schemas || []) {
+    const server = serverOfTool(schema && schema.name)
+    if (!server) continue
+    let group = groups.get(server)
+    if (!group) {
+      const mount = mountOf(server)
+      // 项目级服务器（按 workspace 挂载的）不在全局设置卡片里列出。
+      if (mount && mount.workspaceRoot) continue
+      const official = mount ? null : officialOf(server)
+      group = {
+        name: server,
+        level: mount && mount.workspaceRoot ? 'project' : 'user',
+        workspaceRoot: mount ? mount.workspaceRoot || null : null,
+        source: mount ? mount.source || '' : official ? OFFICIAL_SOURCE : '',
+        mounted: mount ? isMounted(server) === true : official ? official.state === 'connected' : true,
+        external: mount === null,
+        defaultOff: off.has(server),
+        tools: 0,
+      }
+      groups.set(server, group)
+    }
+    group.tools++
+  }
+  for (const official of officials || []) {
+    const name = official && typeof official.name === 'string' ? official.name : ''
+    if (!name || groups.has(name)) continue
+    groups.set(name, {
+      name,
+      level: 'user',
+      workspaceRoot: null,
+      source: OFFICIAL_SOURCE,
+      mounted: official.state === 'connected',
+      external: true,
+      defaultOff: off.has(name),
+      tools: typeof official.toolCount === 'number' ? official.toolCount : 0,
     })
   }
-  list.sort((a, b) => a.name.localeCompare(b.name))
+  return [...groups.values()].sort((a, b) => a.name.localeCompare(b.name))
+}
+
+// 列出某工作区「可管理的工具」——工作区面板（右键工作区 →「MCP 工具…」）的数据源。
+// 纯函数，便于单测。分组口径：
+//   · `mcp__<服务器>__<工具>` 归到该服务器（**不管这个服务器是不是本插件挂的**：
+//     rea / riderMcp 这类由系统侧挂载的 MCP 服务器一样出现在面板里、一样能关）；
+//   · 其余工具（DSH 内置 read/write/pwsh… 与其它插件注册的工具）归到「系统工具」组。
+//   schemas      工具定义（全局 ∪ agent 可见集的并集）
+//   mounts       本插件当前挂载的服务器（只用于 项目级/用户级、来源、连接状态标记）
+//   entries      工作区设置条目（disabled / enabled）
+//   isMounted    该服务器当前是否已连接（只影响展示标记）
+//   officials    官方 mcp-manager 的服务器列表（停用 / 未连接时也要列出来，方便预先把工具关掉）
+const describeWorkspaceTools = (schemas, mounts, entries, policy, workspacePath, roots, isMounted = () => false, officials = []) => {
+  const hidden = hiddenToolsForWorkspace(entries, policy, schemas, workspacePath, roots)
+  const enabled = new Set(enabledToolsFor(entries, workspacePath, roots))
+  const offServers = new Set((policy && policy.servers ? policy.servers : []).filter((name) => typeof name === 'string' && name !== ''))
+  const offTools = defaultOffToolNames(schemas, policy)
+  const mountOf = (name) => (mounts || []).find((mount) => mount && mount.name === name) || null
+  const officialOf = (name) => (officials || []).find((official) => official && official.name === name) || null
+  const projection = (schema) => ({
+    name: schema.name,
+    description: String(schema.description || ''),
+    disabled: hidden.has(schema.name),
+    // 该工具在「默认关」服务器之外被显式勾回来（客户端算 enabled 名单时要用）
+    enabled: enabled.has(schema.name),
+    // 单个工具级的「默认关」（设置卡片里勾的），客户端按它决定「勾选 = 本工作区启用」
+    defaultOff: offTools.has(schema.name),
+  })
+  const groups = new Map()
+  const system = []
+  for (const schema of schemas || []) {
+    if (!schema || typeof schema.name !== 'string') continue
+    const server = serverOfTool(schema.name)
+    if (!server) {
+      system.push(projection(schema))
+      continue
+    }
+    const mount = mountOf(server)
+    // 跨工作区隔离：别的 workspace 的项目级服务器整块不出现（按旧口径保持一致）
+    if (mount && mount.workspaceRoot && !cwdInWorkspace(workspacePath, mount.workspaceRoot)) continue
+    let group = groups.get(server)
+    if (!group) {
+      const official = mount ? null : officialOf(server)
+      group = {
+        name: server,
+        level: mount && mount.workspaceRoot ? 'project' : 'user',
+        workspaceRoot: mount ? mount.workspaceRoot || null : null,
+        source: mount ? mount.source || '' : official ? OFFICIAL_SOURCE : '',
+        // 外部挂载（不在本插件挂载表里）：有官方状态就按状态，否则只要工具已注册就视为在线
+        mounted: mount ? isMounted(server) === true : official ? official.state === 'connected' : true,
+        external: mount === null,
+        defaultOff: offServers.has(server),
+        tools: [],
+      }
+      groups.set(server, group)
+    }
+    group.tools.push(projection(schema))
+  }
+  // 官方管理器里有、但当前没有已注册工具的服务器：同样列出来（「未连接」标记），
+  // 这样停用 / 失败的服务器也能在工作区面板里预先关掉。
+  for (const official of officials || []) {
+    const name = official && typeof official.name === 'string' ? official.name : ''
+    if (!name || groups.has(name)) continue
+    groups.set(name, {
+      name,
+      level: 'user',
+      workspaceRoot: null,
+      source: OFFICIAL_SOURCE,
+      mounted: official.state === 'connected',
+      external: true,
+      defaultOff: offServers.has(name),
+      tools: [],
+    })
+  }
+  const servers = [...groups.values()]
+  for (const server of servers) server.tools.sort((a, b) => a.name.localeCompare(b.name))
+  servers.sort((a, b) => a.name.localeCompare(b.name))
+  system.sort((a, b) => a.name.localeCompare(b.name))
   return {
     ok: true,
     workspace: { path: workspacePath, key: workspaceKeyOf(workspacePath, roots) },
-    servers: list,
-    total: list.reduce((n, server) => n + server.tools.length, 0),
+    servers,
+    // 没有系统工具时返回 null（避免客户端渲染一个空组）
+    system: system.length
+      ? {
+        name: SYSTEM_GROUP,
+        level: 'system',
+        workspaceRoot: null,
+        source: '',
+        mounted: true,
+        external: true,
+        defaultOff: false,
+        tools: system,
+      }
+      : null,
+    total: servers.reduce((n, server) => n + server.tools.length, 0) + system.length,
   }
 }
 
 // 列出「当前会话被挡住的工具」——MCP 管理面板的数据源（纯函数，便于单测）。
 // 只返回至少有一个工具被挡（或已被临时注入）的服务器，即用户要的「大类」。
-//   schemas   注册表里的工具定义（name / description / parameters）
-//   deny      该会话当前生效的 deny 集（项目级作用域 + 工作区禁用）
+//   mounts    本插件当前挂载的服务器（只用于 项目级/系统挂载、来源、连接状态标记）
+//   schemas   工具定义（name / description / parameters）
+//   deny      该会话当前生效的 deny 集（项目级作用域 + 工作区禁用 + 默认关）
 //   injected  该会话临时注入（= 从 deny 里排除）的工具名
 //   cwd       会话工作目录：**别的工作区的项目级服务器整块不出现**——它们本来就该
 //             属于那个项目，既不该被注入，也不该在面板里出现（否则就是跨工作区串味）。
-const describeSessionTools = (servers, schemas, deny, injected, cwd, isMounted = () => false) => {
-  const list = []
-  for (const server of servers || []) {
+// 分组同样按 `mcp__<服务器>__` 前缀从 schemas 推导：系统侧挂载的 MCP 服务器（如 rea）
+// 被默认关掉后，工具照样出现在这里，可以「注入」到当前会话。
+const describeSessionTools = (mounts, schemas, deny, injected, cwd, isMounted = () => false) => {
+  const mountOf = (name) => (mounts || []).find((mount) => mount && mount.name === name) || null
+  const groups = new Map()
+  for (const schema of schemas || []) {
+    if (!schema || typeof schema.name !== 'string') continue
+    const server = serverOfTool(schema.name)
+    // 会话面板只处理 MCP 工具：系统工具没有「服务器 / 调用模板」这一层概念，
+    // 它们的开关在工作区面板里管理。
+    if (!server) continue
+    const mount = mountOf(server)
     // 跨工作区隔离：项目级服务器只在 cwd 属于其根时才算「本工作区的大类」
-    if (server.workspaceRoot && !cwdInWorkspace(cwd, server.workspaceRoot)) continue
-    const prefix = `mcp__${server.name}__`
-    const tools = (schemas || [])
-      .filter((schema) => schema && typeof schema.name === 'string' && schema.name.startsWith(prefix))
-      .map((schema) => ({
+    if (mount && mount.workspaceRoot && !cwdInWorkspace(cwd, mount.workspaceRoot)) continue
+    let group = groups.get(server)
+    if (!group) {
+      group = {
+        name: server,
+        level: mount && mount.workspaceRoot ? 'project' : 'user',
+        workspaceRoot: mount ? mount.workspaceRoot || null : null,
+        source: mount ? mount.source || '' : '',
+        mounted: mount ? isMounted(server) === true : true,
+        external: mount === null,
+        total: 0,
+        tools: [],
+      }
+      groups.set(server, group)
+    }
+    group.total++
+    if (deny.has(schema.name) || injected.has(schema.name)) {
+      group.tools.push({
         name: schema.name,
         description: String(schema.description || ''),
         // 参数 schema 原样带给面板，用来生成调用表单的骨架
         parameters: schema.parameters === undefined ? null : schema.parameters,
         injected: injected.has(schema.name),
-      }))
-      .filter((tool) => deny.has(tool.name) || tool.injected)
-      .sort((a, b) => a.name.localeCompare(b.name))
-    if (!tools.length) continue
-    list.push({
-      name: server.name,
-      level: server.workspaceRoot ? 'project' : 'user',
-      workspaceRoot: server.workspaceRoot || null,
-      source: server.source || '',
-      mounted: isMounted(server.name) === true,
-      total: (schemas || []).filter((schema) => schema && typeof schema.name === 'string' && schema.name.startsWith(prefix)).length,
-      tools,
-    })
+      })
+    }
   }
+  const list = [...groups.values()].filter((group) => group.tools.length > 0)
+  for (const group of list) group.tools.sort((a, b) => a.name.localeCompare(b.name))
   list.sort((a, b) => a.name.localeCompare(b.name))
   return list
 }
@@ -808,7 +1148,7 @@ const buildUserMessage = (text) => ({
   source: { kind: 'user' },
 })
 
-// 只保留「用户级 + 当前活动 workspace 的项目级」服务器。
+// 只保留「当前活动 workspace 的项目级」服务器。
 // 为什么要在挂载阶段就过滤，而不只靠后面的 per-agent deny：
 // 服务器一旦挂上就是**全局**的——它会出现在 MCP 服务器/资源列表里（每个会话都看得到），
 // 只是工具被 deny 掉。于是「YunLiu 的项目级 riderMcp」会显示在 YZLWork 的会话里，
@@ -838,7 +1178,7 @@ const ALL_FAMILIES = ['claude', 'cursor', 'opencode', 'codex']
 const FAMILY_LABELS = {
   claude: 'Claude（.mcp.json）',
   cursor: 'Cursor（.cursor/mcp.json）',
-  opencode: 'opencode（opencode.json / ~/.config/opencode/opencode.json）',
+  opencode: 'opencode（opencode.json / opencode.jsonc）',
   codex: 'Codex（.codex/config.toml）',
 }
 // ── 配置来源清单 ──
@@ -849,21 +1189,22 @@ const PROJECT_FILES = [
   { file: '.cursor/mcp.json', parse: parseMcpJson, family: 'cursor' },
   { file: '.codex/config.toml', parse: parseCodexToml, family: 'codex' },
 ]
-const GLOBAL_FILES = [
-  { file: '.mcp.json', parse: parseMcpJson, family: 'claude' },
-  { file: '.cursor/mcp.json', parse: parseMcpJson, family: 'cursor' },
-  { file: '.codex/config.toml', parse: parseCodexToml, family: 'codex' },
-  { file: join('.config', 'opencode', 'opencode.json'), parse: parseOpencodeJson, family: 'opencode' },
-]
 
 // 测试钩子：node 脚本可直接 import 本模块做解析验证
-export { parseMcpJson, parseOpencodeJson, parseCodexToml, collectServers, windowsCommand, pathKey, cwdInWorkspace, denyListFor, workspaceKeyOf, disabledToolsFor, mergeDeny, describeWorkspaceTools, describeSessionTools, renderCallTemplate, renderTemplate, normalizeStore, buildUserMessage, filterServersForWorkspaces, activeRootKeysFor, PROJECT_FILES, GLOBAL_FILES, isWsl, getWslHostIp, wslFallbackUrl, wslTunnelTarget, wslSubnetOf, winPortListeners, winPortProxyHas, winPortProxyLegacyHas, winFirewallHas, hostListenerState }
+export { parseMcpJson, parseOpencodeJson, parseCodexToml, collectServers, projectScanRoots, windowsCommand, pathKey, cwdInWorkspace, denyListFor, workspaceKeyOf, disabledToolsFor, mergeDeny, filterMcpResourceServersText, hideDisabledMcpPromptSections, serverOfTool, enabledToolsFor, DEFAULT_OFF, defaultOffToolNames, hiddenToolsForWorkspace, listServers, SYSTEM_GROUP, OFFICIAL_SOURCE, SEED_OFFICIAL_TOOLS, extractToolNames, scanOfficialToolNames, describeWorkspaceTools, describeSessionTools, renderCallTemplate, renderTemplate, normalizeStore, buildUserMessage, filterServersForWorkspaces, activeRootKeysFor, PROJECT_FILES, isWsl, getWslHostIp, wslFallbackUrl, wslTunnelTarget, wslSubnetOf, winPortListeners, winPortProxyHas, winPortProxyLegacyHas, winFirewallHas, hostListenerState }
 
 // 支持按启用的 family（配置源体系）过滤。enabled 为空/未传时 = 全部开启（保持原行为）。
-// globalStdioCwd：用户级（主目录下）配置里 stdio 服务器的 cwd。用户级条目没有"项目"
-// 概念，但不少 MCP（如 codegraph）的工具集由 cwd 指向的已索引项目决定——固定用主目录
-// 会让这类服务器注册出 0 个工具。默认主目录（保持原行为），由 sync() 传入当前会话工作区。
-function collectServers(workspacePaths, enabled, globalStdioCwd, home = homedir()) {
+// 只扫项目级（workspace 根目录）配置：用户级配置已交给官方 Connectors 页
+// （添加 MCP 服务器 / 导入 MCP 服务器），本插件不再重复扫描。
+// 用户主目录虽然也会被 DSH 注册成 workspace（用来开会话），但它的「项目级」配置文件
+// （~/.codex/config.toml、~/.config/opencode/opencode.json、~/.mcp.json、~/.cursor/mcp.json）
+// 就是用户级配置本身，因此从项目级扫描里整体排除。
+const projectScanRoots = (roots, home = homedir()) => {
+  const homeKey = pathKey(home)
+  return (roots || []).filter((root) => pathKey(root) !== homeKey)
+}
+
+function collectServers(workspacePaths, enabled) {
   const enabledSet = !enabled ? null : new Set(enabled)
   const byName = new Map()
   const found = []
@@ -878,32 +1219,15 @@ function collectServers(workspacePaths, enabled, globalStdioCwd, home = homedir(
     }
     const prev = byName.get(server.name)
     if (prev) {
-      // 同名冲突的优先级：用户级（~/.codex、~/.config/opencode、~/.mcp.json）> 项目级。
-      // 项目级条目一旦抢到名字，服务器就被打上 workspaceRoot，其工具只对 cwd 属于
-      // 那个项目的 Agent 可见；如果全局配置里本来也定义了同名服务器，对整个机器
-      // 生效的那条配置就会被某个项目「劫持」成项目级，在其它工作区里全部取不到
-      // （实测：~/.codex/config.toml 的 yzl-dashboard 被 YZLWork/.mcp.json 抢走，
-      // 除 YZLWork 外的会话都看不到它的工具）。
-      // 因此遇到用户级同名条目时用它替换先出现的项目级条目（保持原有顺序位置）。
-      if (prev.workspaceRoot && !server.workspaceRoot) {
-        const at = found.indexOf(prev)
-        if (at >= 0) found[at] = server
-        byName.set(server.name, server)
-        // 同一个文件既被当作"主目录工作区"的项目级配置读、又被当作用户级配置读，
-        // 这种重复不噪音，静默升级为用户级作用域即可。
-        if (prev.source !== server.source) {
-          log('同名服务器改由用户级配置提供（项目级条目不再劫持全局服务器）:', server.name, '—', prev.source, '=>', server.source)
-        }
-        return
-      }
+      // 同名只挂一次：官方 dsh-mcp-client 的 serverName 在注册作用域内必须唯一。
       log('忽略重复服务器名（保留先出现的）:', server.name, '—', prev.source, '已占用', server.source, '被跳过')
       return
     }
     byName.set(server.name, server)
     found.push(server)
   }
-  const readAll = (root, list, workspaceRoot, stdioCwd) => {
-    for (const { file, parse, family } of list) {
+  const readAll = (root) => {
+    for (const { file, parse, family } of PROJECT_FILES) {
       if (enabledSet && !enabledSet.has(family)) continue
       const p = join(root, file)
       if (!existsSync(p)) continue
@@ -911,8 +1235,8 @@ function collectServers(workspacePaths, enabled, globalStdioCwd, home = homedir(
         for (const s of parse(readFileSync(p, 'utf8'), p)) {
           add({
             ...s,
-            ...(s.transport === 'stdio' ? { cwd: stdioCwd || root } : {}),
-            ...(workspaceRoot === undefined ? {} : { workspaceRoot }),
+            ...(s.transport === 'stdio' ? { cwd: root } : {}),
+            workspaceRoot: root,
           })
         }
       } catch (e) {
@@ -920,8 +1244,7 @@ function collectServers(workspacePaths, enabled, globalStdioCwd, home = homedir(
       }
     }
   }
-  for (const root of workspacePaths) readAll(root, PROJECT_FILES, root, root)
-  readAll(home, GLOBAL_FILES, undefined, globalStdioCwd)
+  for (const root of workspacePaths) readAll(root)
   return found
 }
 
@@ -941,6 +1264,13 @@ const STORE_DEFAULTS = () => ({
   wslAutoForward: true,
   forwardedPorts: [],
   workspaceTools: [],
+  // 默认关闭的 MCP 服务器名（全局）：勾上后它的全部工具在所有工作区默认对模型不可见，
+  // 需要时在工作区面板里勾回来（落 workspaceTools[].enabled），或在 MCP 管理面板里
+  // 临时注入 / 手动调用。rea 这类一次注册上百个工具的服务器靠它省 token。
+  defaultOffServers: [],
+  // 默认关闭的单个工具名（全局）：主要给系统工具（DSH 内置 read/pwsh/web_search 等，
+  // 以及其它插件注册的工具）用——它们没有「服务器」这一层。工作区面板里同样能勾回来。
+  defaultOffTools: [],
   // 会话级临时注入：sessionId -> 工具名。**必须持久化**——否则 DSH 重启后
   // 注入没了，而这些会话的历史里已经有对应工具的调用/结果，模型继续时会发现
   // 工具突然消失（表现为「会话毁了」）。
@@ -968,11 +1298,26 @@ const normalizeStore = (raw) => {
   }
   if (Array.isArray(raw.workspaceTools)) {
     base.workspaceTools = raw.workspaceTools
-      .filter((entry) => entry && typeof entry.path === 'string' && Array.isArray(entry.disabled))
+      .filter((entry) => entry && typeof entry.path === 'string')
       .map((entry) => ({
         path: entry.path,
-        disabled: entry.disabled.filter((name) => typeof name === 'string' && name !== ''),
+        disabled: (Array.isArray(entry.disabled) ? entry.disabled : []).filter((name) => typeof name === 'string' && name !== ''),
+        // 「默认关」服务器的例外名单（本工作区显式勾回来的工具）
+        enabled: (Array.isArray(entry.enabled) ? entry.enabled : []).filter((name) => typeof name === 'string' && name !== ''),
       }))
+      .filter((entry) => entry.disabled.length > 0 || entry.enabled.length > 0)
+  }
+  if (Array.isArray(raw.defaultOffServers)) {
+    // 服务器名不做「当前是否存在」的过滤：服务器离线时配置要留着，重新连上继续生效。
+    base.defaultOffServers = [...new Set(
+      raw.defaultOffServers.filter((name) => typeof name === 'string' && name !== ''),
+    )].slice(0, 200)
+  }
+  if (Array.isArray(raw.defaultOffTools)) {
+    // 工具名同理：工具暂时不在注册表里也保留（预设切换 / 会话重启后会再出现）。
+    base.defaultOffTools = [...new Set(
+      raw.defaultOffTools.filter((name) => typeof name === 'string' && name !== ''),
+    )].slice(0, 400)
   }
   // 会话级注入：只保留形状合法的条目，最多 200 个会话（防止无限增长）
   if (Array.isArray(raw.sessionTools)) {
@@ -1092,18 +1437,98 @@ export async function apply(ctx) {
     if (Array.isArray(patch.scanners)) store.scanners = patch.scanners.filter((name) => ALL_FAMILIES.includes(String(name)))
     if (typeof patch.wslCompat === 'boolean') store.wslCompat = patch.wslCompat
     if (typeof patch.wslAutoForward === 'boolean') store.wslAutoForward = patch.wslAutoForward
+    if (Array.isArray(patch.defaultOffServers)) {
+      store.defaultOffServers = [...new Set(
+        patch.defaultOffServers.filter((name) => typeof name === 'string' && name !== ''),
+      )].slice(0, 200)
+    }
+    if (Array.isArray(patch.defaultOffTools)) {
+      store.defaultOffTools = [...new Set(
+        patch.defaultOffTools.filter((name) => typeof name === 'string' && name !== ''),
+      )].slice(0, 400)
+    }
     persist()
   }
   // 已注册的 workspace 根目录（restrictAgent 每条路径都要用；失败了就退化成 cwd 本身）
+  // workspaceRegistry 只在带 Web UI 的组合里存在（acp / headless 没有）；没有时返回空列表，
+  // sync() 会退化成用在线会话 cwd 当项目根（不做工作区门控，全部工具全给）。
   const workspaceRoots = () => {
+    const registry = ctx.get?.('workspaceRegistry')
+    if (!registry) return []
     try {
-      return ctx.workspaceRegistry.list().map((w) => String(w.path))
+      return registry.list().map((w) => String(w.path))
     } catch {
       return []
     }
   }
-  // 当前 cwd 所属工作区被禁用的工具名
-  const workspaceDisabledFor = (cwd) => disabledToolsFor(readWorkspaceTools(), cwd, workspaceRoots())
+  // 当前「默认关闭」策略（整台服务器 + 单个工具），限制层 / 面板共用同一份口径
+  const defaultOffPolicy = () => ({
+    servers: [...(store.defaultOffServers || [])],
+    tools: [...(store.defaultOffTools || [])],
+  })
+  // DSH 自带（官方）工具名：从安装目录扫出来（首次使用时扫描并缓存）。
+  // 官方工具不在面板里出现、也不能被默认关 / 禁用——它们一律默认给。
+  // 安装目录优先取 Host 的 `profileContext.installAnchor`（运行中 DSH 的 package.json），
+  // env 里的 DSH_INSTALL_DIR 只作兜底（它主要由 shell 工具注入，Host 进程未必有）。
+  const officialRootHint = () => {
+    try {
+      const profile = ctx.get?.('profileContext')
+      const anchor = profile && typeof profile.installAnchor === 'string' ? profile.installAnchor : ''
+      if (anchor === '') return ''
+      const dir = anchor.endsWith('package.json') ? dirname(anchor) : anchor
+      return dirname(dir) // 从 DSH 包目录上跳到 @deepseek-ai
+    } catch {
+      return ''
+    }
+  }
+  let officialToolsCache = null
+  const officialToolNames = () => {
+    if (officialToolsCache) return officialToolsCache
+    const scanned = scanOfficialToolNames(officialRootHint())
+    officialToolsCache = scanned.size ? scanned : new Set(SEED_OFFICIAL_TOOLS)
+    log('工具来源：DSH 内置工具', officialToolsCache.size, '个；面板只列插件追加的工具')
+    return officialToolsCache
+  }
+  // 官方 mcp-manager 挂载的用户级（profile 行）MCP 服务器。面板必须把它们算进来：
+  // 它们不在本插件的挂载表里，但工具同样以 `mcp__<名>__` 出现；停用 / 未连接时也要能
+  // 在设置卡片里勾「默认关」，所以这里读管理器自己的服务器列表（含状态与工具数）。
+  const officialServers = () => {
+    try {
+      const manager = ctx.get?.('mcpManager')
+      if (!manager || typeof manager.list !== 'function') return []
+      return manager.list()
+        .map((server) => ({
+          name: server && typeof server.name === 'string' ? server.name : '',
+          state: server && server.status && typeof server.status.state === 'string' ? server.status.state : 'unknown',
+          toolCount: server && server.status && typeof server.status.toolCount === 'number' ? server.status.toolCount : 0,
+        }))
+        .filter((server) => server.name !== '')
+    } catch {
+      return []
+    }
+  }
+  // 面板只列「插件追加」的工具：MCP 工具照旧，非 MCP 的官方工具全部过滤掉。
+  const panelVisibleSchemas = (schemas) => {
+    const official = officialToolNames()
+    return (schemas || []).filter((schema) => {
+      if (!schema || typeof schema.name !== 'string') return false
+      return serverOfTool(schema.name) !== null || !official.has(schema.name)
+    })
+  }
+  // 本工作区生效的「对模型不可见」工具集：显式禁用 ∪ 默认关闭 − 显式启用。
+  // 用 agent 视角的工具集之外没有副作用——这里只读全局集来展开「默认关」的服务器/工具名。
+  // 官方内置工具一律不放进来（旧配置里残留的官方工具名也忽略）。
+  const workspaceHiddenFor = (cwd) => {
+    const hidden = hiddenToolsForWorkspace(
+      readWorkspaceTools(),
+      defaultOffPolicy(),
+      currentSchemas() || [],
+      cwd,
+      workspaceRoots(),
+    )
+    for (const name of officialToolNames()) hidden.delete(name)
+    return hidden
+  }
   // 手动调用的注入模板
   const callTemplate = () => (store.callTemplate && store.callTemplate.trim() !== '' ? store.callTemplate : STORE_DEFAULTS().callTemplate)
   // 当前注册表里的工具 schema 列表。插件 ctx 已经 inactive（被禁用 / 重载 / 卸载
@@ -1114,17 +1539,14 @@ export async function apply(ctx) {
   // sync 再重算），不要把状态清空。
   const currentSchemas = () => {
     try {
-      return ctx.tools.schemas()
+      // DSH 0.3.0-rc.1 的 `ctx.tools` 只有 get / getAll（旧的 schemas() 已移除）。
+      // 这里要的就是「当前作用域可见的工具定义」，getAll() 正好等价且不投影。
+      return ctx.tools.getAll()
     } catch {
       return null
     }
   }
-  // 当前注册表里的全部工具名（用于丢弃失效名，避免 restrict 抛错）
-  const knownToolNames = () => {
-    const schemas = currentSchemas()
-    if (!schemas) return null
-    return new Set(schemas.map((s) => s && s.name).filter((n) => typeof n === 'string'))
-  }
+  // 宿主机转发跟踪（Windows / WSL）
   const trackForward = (port, listen, proxy, firewall) => {
     const list = readTrackedPorts().filter((t) => t.port !== port)
     list.push({ port, listen: listen || '0.0.0.0', proxy: !!proxy, firewall: !!firewall })
@@ -1169,6 +1591,8 @@ export async function apply(ctx) {
     if (kept.length !== list.length) setTrackedPorts(kept)
   }
 
+  // 与官方 mcp-manager 同名而跳过的项目级服务器：同名只记一次日志，别每轮重扫都刷。
+  let shadowedNamesLogged = ''
   let mcpClientPlugin = null
   const ensureClient = async () => {
     if (mcpClientPlugin) return mcpClientPlugin
@@ -1204,10 +1628,8 @@ export async function apply(ctx) {
   // ── 重连支持 ──
   // currentServers：最近一次 sync 挂载的服务器清单（供看门狗/手动重连引用）
   let currentServers = []
-  // activeWorkspaceCwd：最近一次会话/Agent 所在的工作区目录。用户级（~/.codex、
-  // ~/.config/opencode）stdio 服务器没有项目概念，但 Claude Code / Codex / opencode
-  // 都是用「当前项目目录」spawn 它们的；固定主目录会让 codegraph 这类按 cwd 决定
-  // 工具集的服务器注册出 0 个工具，所以这里跟随当前工作区。
+  // activeWorkspaceCwd：最近一次会话/Agent 所在的工作区目录。没有在线 agent 时
+  // （冷启动恢复会话）靠它确定「当前活动工作区」，从而补挂该工作区的项目级服务器。
   let activeWorkspaceCwd = null
   // syncing：sync 正在执行时置位，看门狗据此跳过，避免与在途重扫互相踩踏
   let syncing = false
@@ -1405,15 +1827,78 @@ export async function apply(ctx) {
   const clearRestrictions = () => {
     for (const agent of [...restrictionsByAgent.keys()]) releaseRestriction(agent)
   }
+  // 面板要能列出「已经被挡住的系统工具」：tools.restrict 生效后，这些名字就从
+  // ctx.tools.getAll(agent) 里消失了（MCP 工具不受影响——它们是全局注册，全局视图里
+  // 一直在；内置 / 其它插件的工具是预设作用域注册，只在 agent 视角可见）。
+  // 所以在每次上限制层**之前**把 agent 当前可见的系统工具（名字 + 说明）记进并集缓存，
+  // 工作区面板再从缓存里补回这些名字，否则关掉之后就没法在面板里勾回来了。
+  const knownSystemTools = new Map()
+  const rememberSystemTools = (definitions) => {
+    const official = officialToolNames()
+    for (const definition of definitions || []) {
+      const name = definition && definition.name
+      if (typeof name !== 'string' || name === '' || serverOfTool(name)) continue
+      if (official.has(name)) continue // 官方内置工具不进面板缓存
+      if (knownSystemTools.has(name)) continue
+      knownSystemTools.set(name, { name, description: String((definition && definition.description) || '') })
+    }
+  }
+  // 某个 agent 上「允许出现在 deny 里的工具名」。
+  // 必须用 agent 自己的可见集：内置工具（read/write/pwsh…）与其它插件的工具注册在
+  // 预设 / agent 作用域里，全局集里根本没有它们。再把「当前已经生效的 deny」加回来——
+  // 限制装上之后这些名字就不在可见集里了，不加回来会被误判成失效名而整层失效。
+  const agentKnownNames = (agent, definitions) => {
+    if (!definitions) return null
+    const names = new Set(
+      definitions.map((definition) => definition && definition.name).filter((name) => typeof name === 'string'),
+    )
+    const cur = restrictionsByAgent.get(agent)
+    if (cur) for (const name of cur.key.split('\0')) if (name) names.add(name)
+    return names
+  }
+  // 装一层限制。restrict() 会校验名字：个别名字失效（工具被卸载 / 预设变了）时裁掉
+  // 再重试一次，而不是整层限制都装不上——那会让跨工作区隔离直接失效。
+  const installRestriction = (agent, deny) => {
+    try {
+      return { deny, dispose: agent.ctx.tools.restrict({ deny }) }
+    } catch (e) {
+      const message = String((e && e.message) || e)
+      const bad = deny.filter((name) => message.includes(`"${name}"`))
+      if (!bad.length) throw e
+      const kept = deny.filter((name) => !bad.includes(name))
+      log('限制里含失效工具名，已跳过:', bad.join(', '))
+      if (!kept.length) return null
+      return { deny: kept, dispose: agent.ctx.tools.restrict({ deny: kept }) }
+    }
+  }
   const restrictAgent = (agent) => {
     if (!agent) return
+    // 无 workspaceRegistry 的 profile（acp / headless 这类无 UI 组合）没有工作区概念：
+    // 不做任何作用域限制，全部 MCP 工具对每个会话开放（用户明确要的简单行为）。
+    if (!ctx.get?.('workspaceRegistry')) {
+      releaseRestriction(agent)
+      return
+    }
+    const schemas = currentSchemas()
+    if (!schemas) return // 服务不可用：这一轮同步不了限制，留待下一个活的 sync
+    // getAll(agent) 返回的是工具定义本身（不是投影后的 JSON Schema）：只要名字，
+    // 不需要给每个工具深拷贝一份 schema（这里每轮 sync 要对所有 agent 跑一次）。
+    let definitions = null
+    try {
+      definitions = ctx.tools.getAll(agent) || null
+    } catch {
+      definitions = null
+    }
+    rememberSystemTools(definitions)
     const cwd = agent.session && agent.session.header && agent.session.header.cwd
-    // 两层 deny 合并：项目级 MCP 作用域（别的 workspace 的工具）+ 工作区面板禁用
-    // （本工作区不希望出现的工具）。后者来自 settings，改完立即通过 refreshRestrictions 生效。
-    // 再减去「本会话临时注入」的工具：注入 = 只在当前会话把它从 deny 里拿掉。
+    // 三层 deny 合并：
+    //   1) 项目级 MCP 作用域（别的 workspace 的工具）；
+    //   2) 本工作区不希望出现的工具（显式禁用 ∪ 默认关的服务器，扣掉显式启用）——
+    //      现在包含系统工具（内置 / 其它插件），不再只是 mcp__*；
+    //   3) 再减去「本会话临时注入」的工具：注入 = 只在当前会话把它从 deny 里拿掉。
     const sessionId = agent.session && agent.session.id
     const injected = sessionId ? sessionInjections.get(sessionId) : undefined
-    const deny = mergeDeny(denyListFor(projectTools, cwd), workspaceDisabledFor(cwd), knownToolNames())
+    const deny = mergeDeny(denyListFor(projectTools, cwd), [...workspaceHiddenFor(cwd)], agentKnownNames(agent, definitions))
       .filter((name) => !(injected !== undefined && injected.has(name)))
     const cur = restrictionsByAgent.get(agent)
     if (!deny.length) {
@@ -1425,18 +1910,29 @@ export async function apply(ctx) {
     try {
       // 先挂上新的限制，成功后再撤旧的：两步之间是「两层限制叠加」，只会更严，
       // 不会短暂放宽。restrict() 抛错（例如工具名已失效）时旧的限制仍在。
-      const dispose = agent.ctx.tools.restrict({ deny })
+      const installed = installRestriction(agent, deny)
+      if (!installed) {
+        releaseRestriction(agent)
+        return
+      }
       if (cur) {
         restrictionsByAgent.delete(agent)
         try { cur.dispose() } catch {}
       }
-      restrictionsByAgent.set(agent, { key, dispose })
+      restrictionsByAgent.set(agent, { key: installed.deny.join('\0'), dispose: installed.dispose })
     } catch (e) {
-      log('项目 MCP 工具作用域限制失败:', String((e && e.message) || e))
+      log('工具作用域限制失败:', String((e && e.message) || e))
     }
   }
   // 由当前挂载的服务器清单重算「哪些工具属于项目级」，再把限制同步到每个 agent。
   const refreshRestrictions = (servers) => {
+    // 无 workspaceRegistry 的 profile（acp / headless）：没有工作区概念，
+    // 「全部工具全给」——不建任何 deny 层，也不受桌面端保存的工作区禁用条目影响。
+    if (!ctx.get?.('workspaceRegistry')) {
+      projectTools = []
+      clearRestrictions()
+      return
+    }
     const schemas = currentSchemas()
     if (!schemas) return // 服务不可用：这一轮同步不了限制，留待下一个活的 sync
     const next = []
@@ -1448,7 +1944,7 @@ export async function apply(ctx) {
       }
     }
     projectTools = next
-    lastProjectToolKey = next.map((t) => t.name).sort().join('\0')
+    lastProjectToolKey = restrictionKeyOf(servers)
     let agents = []
     try { agents = ctx.agents.list() } catch {}
     // 已经销毁的 agent 从表里清掉（其限制随 agent 上下文一起消失）
@@ -1460,10 +1956,11 @@ export async function apply(ctx) {
     // agent，会立刻把刚恢复的注入又删掉，等于没持久化。陈旧条目无害（只有
     // sessionId 命中时才会用到），数量由 normalizeStore 的上限兜住。
   }
-  // 项目级工具集变化（服务器重连后补注册了工具等）时补一次限制同步。
-  // 看门狗每轮调用；只有工具名集合真的变了才会真正重算，开销可忽略。
+  // 影响「每个 agent 的限制层」的工具名集合签名：项目级工具 + 默认关服务器的工具。
+  // 看门狗每轮调用；只有集合真的变了才会重算，开销可忽略。
+  // （工作区面板保存 / 默认关开关变化走 refreshRestrictions 直接重算，不依赖这里。）
   let lastProjectToolKey = ''
-  const projectToolKeyOf = (servers) => {
+  const restrictionKeyOf = (servers) => {
     const schemas = currentSchemas() || []
     const parts = []
     for (const server of servers || []) {
@@ -1471,10 +1968,12 @@ export async function apply(ctx) {
       const prefix = `mcp__${server.name}__`
       for (const schema of schemas) if (schema.name.startsWith(prefix)) parts.push(schema.name)
     }
+    // 默认关的服务器 / 工具重连后补注册了新工具，也要触发一次重装，否则新工具会漏出上下文
+    for (const name of defaultOffToolNames(schemas, defaultOffPolicy())) parts.push(name)
     return parts.sort().join('\0')
   }
   const syncRestrictionsIfChanged = (servers) => {
-    const key = projectToolKeyOf(servers)
+    const key = restrictionKeyOf(servers)
     if (key === lastProjectToolKey) return
     lastProjectToolKey = key
     refreshRestrictions(servers)
@@ -1630,15 +2129,34 @@ export async function apply(ctx) {
 
       let roots = []
       try {
-        roots = ctx.workspaceRegistry.list().map((w) => String(w.path))
+        const registry = ctx.get?.('workspaceRegistry')
+        // 无 Web UI 的 profile（acp / headless）没有 workspaceRegistry：把在线会话的
+        // cwd 直接当作项目根来扫配置，项目级 MCP 也能挂上（不做门控，全部工具全给）。
+        roots = registry
+          ? registry.list().map((w) => String(w.path))
+          : liveSessionCwds()
       } catch (e) {
         log('workspaceRegistry 不可用:', String((e && e.message) || e))
       }
+      // 主目录是「用户级配置」的位置（官方 Connectors 页负责），不能当项目根扫描。
+      const scanRoots = projectScanRoots(roots)
       const scanners = readScanners()
-      // 只有「用户级 + 当前活动 workspace 的项目级」服务器会被挂载。
+      // 只有「当前活动 workspace 的项目级」服务器会被挂载。
       // 非活动工作区的项目级服务器不挂载 → 它不会出现在别的项目的会话里
       // （服务器列表 / 资源列表都是全局可见的，只 deny 工具不够）。
-      const all = collectServers(roots, scanners, globalStdioCwd())
+      // 另外跳过与官方 mcp-manager 同名（全局挂载优先）的条目：同一个 serverName 不能挂两次。
+      const officialNames = new Set(officialServers().map((server) => server.name))
+      const shadowed = []
+      const all = collectServers(scanRoots, scanners).filter((server) => {
+        if (!officialNames.has(server.name)) return true
+        shadowed.push(server.name)
+        return false
+      })
+      const shadowedSignature = [...new Set(shadowed)].sort().join(', ')
+      if (shadowedSignature && shadowedSignature !== shadowedNamesLogged) {
+        shadowedNamesLogged = shadowedSignature
+        log('跳过与官方 mcp-manager 同名的项目级服务器（官方全局挂载优先）:', shadowedSignature)
+      }
       const activeRoots = activeWorkspaceRoots(roots)
       const servers = filterServersForWorkspaces(all, activeRoots)
       if (servers.length !== all.length) {
@@ -1714,11 +2232,8 @@ export async function apply(ctx) {
 
       // 监听已存在的候选配置文件（编译后自动重扫）；只监听当前启用的 family
       const enabledSet = new Set(scanners)
-      const candidateFiles = [
-        ...PROJECT_FILES.filter((f) => enabledSet.has(f.family)).map((f) => f.file),
-        ...GLOBAL_FILES.filter((f) => enabledSet.has(f.family)).map((f) => f.file),
-      ]
-      for (const root of [...roots, homedir()]) {
+      const candidateFiles = PROJECT_FILES.filter((f) => enabledSet.has(f.family)).map((f) => f.file)
+      for (const root of scanRoots) {
         for (const rel of candidateFiles) {
           const p = join(root, rel)
           if (!existsSync(p)) continue
@@ -1744,31 +2259,26 @@ export async function apply(ctx) {
     }, 500)
   }
 
-  // 用户级 stdio 服务器要用的 cwd：优先「最近一次会话/Agent 的工作区」，
-  // 其次任一在线 Agent 的工作区，最后退回主目录（与旧行为一致）。
-  const globalStdioCwd = () => {
-    if (activeWorkspaceCwd) return activeWorkspaceCwd
-    try {
-      for (const agent of ctx.agents.list()) {
-        const cwd = agent && agent.session && agent.session.header && agent.session.header.cwd
-        if (cwd) return String(cwd)
-      }
-    } catch {}
-    return homedir()
-  }
-  // 记录会话/Agent 的工作区；变化时先撤下用户级 stdio 服务器（避免上一个工作区的
-  // 工具继续暴露给新工作区的会话——那会静默返回别的项目的检索结果），再用新 cwd 重挂载。
+  // 记录会话/Agent 的工作区：活动工作区集合变化时重扫（挂载 / 卸下项目级服务器）。
+  // 项目级 stdio 服务器的 cwd 由 collectServers 固定为各自的 workspace 根，
+  // 不随会话 cwd 变化，所以这里只需要触发重扫，不需要先撤下连接。
   const noteWorkspaceCwd = (cwd) => {
     const next = cwd ? String(cwd) : ''
     if (!next || next === activeWorkspaceCwd) return
-    const first = activeWorkspaceCwd === null
     activeWorkspaceCwd = next
-    if (!first) log('切换工作区，用户级 stdio 服务器 cwd ->', next, '（先撤下，再按新工作区重挂载）')
-    const names = currentServers.filter((s) => s.transport === 'stdio' && !s.workspaceRoot).map((s) => s.name)
-    detach('预清理 stdio 服务器', (async () => {
-      if (names.length) await disposeServers(names)
-      scheduleSync()
-    })())
+    scheduleSync()
+  }
+  // 无 workspaceRegistry 时（acp / headless）的项目根：在线会话的 cwd 集合。
+  // 用 cwd 本身当根，collectServers 就能扫到该项目目录下的 .mcp.json / opencode.json 等。
+  const liveSessionCwds = () => {
+    const set = new Set()
+    try {
+      for (const session of ctx.sessions.list()) {
+        const cwd = session && session.header && session.header.cwd
+        if (typeof cwd === 'string' && cwd !== '') set.add(cwd)
+      }
+    } catch {}
+    return [...set]
   }
   // 当前「活动」workspace 的根目录集合：有在线 agent 的工作区 + 最近一次会话所在
   // 工作区（按最长匹配归到某个注册过的根）。只有这些工作区的项目级服务器会被挂载，
@@ -1945,6 +2455,37 @@ export async function apply(ctx) {
     }
   }
 
+  // 某个 MCP 服务器对这个 agent 是否「完全不可见」：它所有已注册的 mcp__<name>__*
+  // 工具都被限制层挡掉（默认关 / 本工作区禁用 / 跨工作区别的项目的服务器）。
+  // system-prompt/assemble 用它把服务器名从 MCP resource servers 提示词里过滤掉。
+  // 工具本身仍保持挂载：面板里启用 / 注入后，下一次组装的提示词会自动恢复这个名字。
+  const isMcpServerHiddenForAgent = (agent, name) => {
+    if (!name || typeof name !== 'string') return false
+    const prefix = `mcp__${name}__`
+    const all = currentSchemas() || []
+    const known = []
+    for (const schema of all) {
+      if (schema && typeof schema.name === 'string' && schema.name.startsWith(prefix)) known.push(schema.name)
+    }
+    if (known.length > 0) {
+      let visible = null
+      try { visible = ctx.tools.getAll(agent) } catch { visible = null }
+      if (!visible || !visible.length) return false // 服务不可用 / 没有 root：保守不隐藏
+      const visibleSet = new Set(visible.map((definition) => definition && definition.name).filter((n) => typeof n === 'string'))
+      return !known.some((toolName) => visibleSet.has(toolName))
+    }
+    // 没有任何已注册工具（资源型或离线）：只当它被「默认关闭」且本工作区没有显式启用、
+    // 本会话也没有注入该服务器的工具时隐藏名字。
+    if (!(store.defaultOffServers || []).includes(name)) return false
+    const cwd = agent && agent.session && agent.session.header && agent.session.header.cwd
+    const enabled = enabledToolsFor(readWorkspaceTools(), cwd, workspaceRoots())
+    if (enabled.some((toolName) => toolName.startsWith(prefix))) return false
+    const sessionId = agent && agent.session && agent.session.id
+    const injected = sessionId ? sessionInjections.get(sessionId) : undefined
+    if (injected && [...injected].some((toolName) => toolName.startsWith(prefix))) return false
+    return true
+  }
+
   ctx.effect(() => {
     void sync()
     detach('端口转发对账', reconcileTrackedPorts())
@@ -2035,8 +2576,7 @@ export async function apply(ctx) {
     } catch (e) {
       log('注册 /mcp-reconnect 命令失败:', String((e && e.message) || e))
     }
-    // 会话/Agent 出现时记录其工作区：用户级 stdio 服务器的 cwd 跟着走
-    // （codegraph 这类按 cwd 注册工具的 MCP 只有 cwd 指向已索引项目才有工具）。
+    // 会话/Agent 出现时记录其工作区：活动工作区集合变化 → 重扫（挂载 / 卸下项目级服务器）。
     const offSession = ctx.on('session/created', (session) => {
       noteWorkspaceCwd(session && session.header && session.header.cwd)
       scheduleSync()
@@ -2045,9 +2585,25 @@ export async function apply(ctx) {
       noteWorkspaceCwd(agent && agent.session && agent.session.header && agent.session.header.cwd)
       restrictAgent(agent)
     }, { global: true })
+    // 系统提示词瀑布流：在其它监听器改完之后，把当前 agent 完全看不到工具的 MCP
+    // 服务器从官方 dsh-mcp-resources 的「MCP resource servers」列表里剔除，并清空
+    // 它自己的 instructions 段（mcp:<server>）。这是「默认关 / 本工作区禁用 = 上下文
+    // 里完全不出现」的一环：tools.restrict 只管工具，管不到这些提示词。
+    const offAssemble = ctx.on('system-prompt/assemble', async (_assembly, context, next) => {
+      const assembly = await next()
+      try {
+        const agent = context && (context.agent || context.scope)
+        if (!agent || typeof agent !== 'object' || !assembly || !Array.isArray(assembly.sections)) return assembly
+        hideDisabledMcpPromptSections(assembly.sections, (name) => isMcpServerHiddenForAgent(agent, name))
+      } catch (e) {
+        log('过滤隐藏 MCP 服务器的提示词失败（已忽略）:', String((e && e.message) || e))
+      }
+      return assembly
+    }, { prepend: true })
     return () => {
       offSession()
       offAgent()
+      offAssemble()
       try { offReconnectCommand() } catch {}
       clearRestrictions()
       sessionInjections.clear()
@@ -2078,21 +2634,95 @@ export async function apply(ctx) {
     })
     req.on('error', () => resolve({}))
   })
-  // ── 工作区工具门控：列出「当前项目可见的 MCP 工具」并保存禁用集 ──
+  // ── 工作区工具门控：列出「当前工作区可管理的工具」并保存禁用集 ──
   // 面板（工作区右键 → MCP 工具）用这两个接口；纯逻辑在 describeWorkspaceTools 里，便于单测。
+  // 数据源 = 全局工具集（所有 mcp__* 服务器，含系统侧挂载的）+ 该工作区活跃 agent 的
+  // 可见集（补上内置工具与预设作用域里的工具）。
+  const agentSchemasOf = (agent) => {
+    try { return ctx.tools.getAll(agent) || [] } catch { return [] }
+  }
+  const mergeSchemaList = (list) => {
+    const out = []
+    const seen = new Set()
+    for (const schema of list || []) {
+      if (!schema || typeof schema.name !== 'string' || seen.has(schema.name)) continue
+      seen.add(schema.name)
+      out.push(schema)
+    }
+    return out
+  }
+  // 所有活跃 agent 的可见工具（设置卡片的系统工具清单用）
+  const allAgentSchemas = () => {
+    let agents = []
+    try { agents = ctx.agents.list() } catch {}
+    return mergeSchemaList(agents.flatMap(agentSchemasOf))
+  }
+  // 设置卡片「默认关闭的系统工具」的数据源：非 `mcp__` 的工具（DSH 内置 / 其它插件）。
+  // 再补上插件记住的、目前已被限制层挡掉的那些（否则关掉之后就没法在设置里取消）。
+  const systemToolCatalog = () => {
+    const out = new Map()
+    const official = officialToolNames()
+    for (const schema of allAgentSchemas()) {
+      const name = schema && schema.name
+      if (typeof name !== 'string' || name === '' || serverOfTool(name)) continue
+      if (official.has(name)) continue // DSH 自带工具不列出来（一律默认给）
+      out.set(name, String(schema.description || ''))
+    }
+    for (const tool of knownSystemTools.values()) {
+      if (out.has(tool.name) || official.has(tool.name)) continue
+      out.set(tool.name, tool.description)
+    }
+    const off = new Set(store.defaultOffTools || [])
+    return [...out.entries()]
+      .sort((a, b) => a[0].localeCompare(b[0]))
+      .map(([name, description]) => ({ name, description, defaultOff: off.has(name) }))
+  }
+  // 该工作区的工具集：优先本工作区的活跃 agent（预设可能不同，取并集）；一个都没有时
+  // 退回任意活跃 agent——否则没开会话的工作区就列不出内置工具。
+  const workspaceSchemasFor = (workspacePath) => {
+    let agents = []
+    try { agents = ctx.agents.list() } catch {}
+    const cwdOf = (agent) => agent && agent.session && agent.session.header && agent.session.header.cwd
+    const inside = agents.filter((agent) => {
+      const cwd = cwdOf(agent)
+      return typeof cwd === 'string' && cwd !== '' && cwdInWorkspace(cwd, workspacePath)
+    })
+    const pool = inside.length ? inside : agents
+    return mergeSchemaList(pool.flatMap(agentSchemasOf))
+  }
   const describeFor = (workspacePath) => {
-    let schemas = []
-    try { schemas = ctx.tools.schemas() } catch {}
+    // 全局集（所有 mcp__* 工具）+ 该工作区 agent 的可见集（含内置 / 预设工具）
+    // + 曾经见过、但已被限制层挡掉的系统工具（否则关掉之后面板里就勾不回来了）。
+    const schemas = panelVisibleSchemas(mergeSchemaList([
+      ...(currentSchemas() || []),
+      ...workspaceSchemasFor(workspacePath),
+      ...[...knownSystemTools.values()],
+    ]))
+    const entries = readWorkspaceTools()
+    const key = workspaceKeyOf(workspacePath, workspaceRoots())
+    const entry = entries.find((candidate) => candidate && pathKey(candidate.path) === key)
     const result = describeWorkspaceTools(
-      currentServers,
       schemas,
-      readWorkspaceTools(),
+      currentServers,
+      entries,
+      defaultOffPolicy(),
       workspacePath,
       workspaceRoots(),
       (name) => fiberByName.has(name),
+      officialServers(),
     )
     // 面板上直接显示「存到哪」，保存成功/失败都能一眼确认
-    return { ...result, store: { path: storeFile() } }
+    return {
+      ...result,
+      // 原始名单：客户端保存时据此推导新的 disabled / enabled（离线服务器的条目不会丢）
+      stored: {
+        disabled: entry ? [...entry.disabled] : [],
+        enabled: entry ? [...entry.enabled] : [],
+      },
+      systemAvailable: result.system !== null,
+      defaultOffServers: [...store.defaultOffServers],
+      store: { path: storeFile() },
+    }
   }
   // 会话级临时注入面板的数据源：该会话 agent 的 cwd 决定工作区，deny 减去注入集。
   const describeForSession = (sessionId) => {
@@ -2101,14 +2731,12 @@ export async function apply(ctx) {
       agent = ctx.agents.list().find((candidate) => candidate && candidate.session && candidate.session.id === sessionId) || null
     } catch {}
     const cwd = agent && agent.session && agent.session.header && agent.session.header.cwd
-    let schemas = []
-    try { schemas = ctx.tools.schemas() } catch {}
-    const known = new Set(schemas.map((schema) => schema && schema.name).filter((name) => typeof name === 'string'))
+    const schemas = mergeSchemaList([...(currentSchemas() || []), ...(agent ? agentSchemasOf(agent) : [])])
     const injected = sessionInjections.get(sessionId) || new Set()
     const deny = new Set(
       cwd === undefined || cwd === null
         ? []
-        : mergeDeny(denyListFor(projectTools, cwd), workspaceDisabledFor(cwd), known),
+        : [...denyListFor(projectTools, cwd), ...workspaceHiddenFor(cwd)],
     )
     const servers = describeSessionTools(currentServers, schemas, deny, injected, cwd, (name) => fiberByName.has(name))
     const key = cwd ? workspaceKeyOf(cwd, workspaceRoots()) : ''
@@ -2130,9 +2758,7 @@ export async function apply(ctx) {
       agent = ctx.agents.list().find((candidate) => candidate && candidate.session && candidate.session.id === sessionId) || null
     } catch {}
     const cwd = agent && agent.session && agent.session.header && agent.session.header.cwd
-    let known = null
-    try { known = new Set(ctx.tools.schemas().map((schema) => schema && schema.name).filter((name) => typeof name === 'string')) } catch {}
-    const deny = new Set(cwd ? mergeDeny(denyListFor(projectTools, cwd), workspaceDisabledFor(cwd), known) : [])
+    const deny = new Set(cwd ? [...denyListFor(projectTools, cwd), ...workspaceHiddenFor(cwd)] : [])
     const injected = sessionInjections.get(sessionId) || new Set()
     return new Set([...deny].filter((name) => !injected.has(name)))
   }
@@ -2251,7 +2877,10 @@ export async function apply(ctx) {
     }
     return { ok: true }
   }
-  ctx.webServer.register({
+  // webServer 只在带 Web UI 的组合里存在（acp / headless 没有）。用 ctx.inject 等它出现
+  // 再注册路由；没有就什么都不注册，扫描与挂载 MCP 的部分照常工作。
+  ctx.inject(['webServer'], (scope) => {
+  scope.webServer.register({
     kind: 'prefix',
     path: '/mcp-compat',
     handler: async (req, res) => {
@@ -2263,6 +2892,12 @@ export async function apply(ctx) {
             scanners: readScanners(),
             all: ALL_FAMILIES,
             labels: FAMILY_LABELS,
+            // 「默认关闭」：服务器（按工具集前缀推导，含系统侧挂载、本插件没挂的）
+            // + 系统工具（非 mcp__ 的单个工具）
+            servers: listServers(currentSchemas() || [], currentServers, defaultOffPolicy(), (name) => fiberByName.has(name), officialServers()),
+            systemTools: systemToolCatalog(),
+            defaultOffServers: [...store.defaultOffServers],
+            defaultOffTools: [...store.defaultOffTools],
             wsl: {
               detected: isWsl(),
               hostIp: getWslHostIp() || undefined,
@@ -2283,16 +2918,28 @@ export async function apply(ctx) {
           }
           if (typeof a.wslCompat === 'boolean') patch.wslCompat = a.wslCompat
           if (typeof a.wslAutoForward === 'boolean') patch.wslAutoForward = a.wslAutoForward
+          if (Array.isArray(a.defaultOffServers)) patch.defaultOffServers = a.defaultOffServers
+          if (Array.isArray(a.defaultOffTools)) patch.defaultOffTools = a.defaultOffTools
           if (!Object.keys(patch).length) {
-            sendJson(res, { ok: false, error: '缺少有效字段（scanners / wslCompat / wslAutoForward）' }, 400)
+            sendJson(res, { ok: false, error: '缺少有效字段（scanners / wslCompat / wslAutoForward / defaultOffServers / defaultOffTools）' }, 400)
             return
           }
           try {
             updateStore(patch)
             log('配置 ->', JSON.stringify({ ...patch, scanners: patch.scanners || readScanners() }))
+            // 「默认关闭」变化立即套到所有 agent 的限制层，不用重连、不用等下一轮 sync
+            if (patch.defaultOffServers || patch.defaultOffTools) refreshRestrictions(currentServers)
             // 立即按新配置重建挂载（WSL 兼容开关变化会启用/关闭隧道与改写）
             void sync()
-            sendJson(res, { ok: true, scanners: readScanners(), wsl: { compat: readWslCfg().compat, autoForward: readWslCfg().autoForward } })
+            sendJson(res, {
+              ok: true,
+              scanners: readScanners(),
+              defaultOffServers: [...store.defaultOffServers],
+              defaultOffTools: [...store.defaultOffTools],
+              servers: listServers(currentSchemas() || [], currentServers, defaultOffPolicy(), (name) => fiberByName.has(name), officialServers()),
+              systemTools: systemToolCatalog(),
+              wsl: { compat: readWslCfg().compat, autoForward: readWslCfg().autoForward },
+            })
           } catch (e) {
             log('配置保存失败:', String((e && e.message) || e))
             sendJson(res, { ok: false, error: '保存失败: ' + String((e && e.message) || e) }, 500)
@@ -2300,7 +2947,7 @@ export async function apply(ctx) {
           return
         }
         if (url.pathname === '/mcp-compat/tools' && req.method === 'GET') {
-          // 工作区面板：列出该工作区可见的 dsh-mcp-compat 注入工具及当前禁用状态
+          // 工作区面板：列出该工作区可管理的工具（MCP 服务器分组 + 系统工具组）及当前禁用状态
           const workspacePath = String(url.searchParams.get('workspacePath') || '').trim()
           if (!workspacePath) {
             sendJson(res, { ok: false, error: '缺少 workspacePath' }, 400)
@@ -2319,18 +2966,26 @@ export async function apply(ctx) {
               return
             }
             const key = workspaceKeyOf(workspacePath, workspaceRoots())
-            const disabled = [...new Set(
-              (Array.isArray(a.disabled) ? a.disabled : [])
-                .filter((name) => typeof name === 'string' && name.startsWith('mcp__')),
-            )]
-            const list = readWorkspaceTools().filter((entry) => pathKey(entry.path) !== key)
+            // 两个名单都是「原始状态」，不再限定 mcp__*：
+            //   disabled —— 本工作区显式关掉的工具（含 DSH 内置 / 其它插件的工具）
+            //   enabled  —— 「默认关」服务器里被本工作区显式勾回来的工具
+            const entries = readWorkspaceTools()
+            const existing = entries.find((entry) => pathKey(entry.path) === key)
+            const isToolName = (name) => typeof name === 'string' && name !== ''
+            const disabled = Array.isArray(a.disabled)
+              ? [...new Set(a.disabled.filter(isToolName))]
+              : (existing ? existing.disabled : [])
+            const enabled = Array.isArray(a.enabled)
+              ? [...new Set(a.enabled.filter(isToolName))]
+              : (existing ? existing.enabled : [])
+            const list = entries.filter((entry) => pathKey(entry.path) !== key)
             // 空集合不落盘：恢复「全部启用」的工作区不在存储里留垃圾条目
-            if (disabled.length) list.push({ path: key, disabled })
+            if (disabled.length || enabled.length) list.push({ path: key, disabled, enabled })
             await writeWorkspaceTools(list)
-            // 同一份 disabled 状态驱动可见集与执行拒绝，改完立即生效（无需重启/重连）
+            // 同一份状态驱动可见集与执行拒绝，改完立即生效（无需重启/重连）
             refreshRestrictions(currentServers)
-            log('工作区工具门控已更新:', key, `禁用 ${disabled.length} 个工具`)
-            logStore('save', key, `disabled=${disabled.length}`)
+            log('工作区工具门控已更新:', key, `禁用 ${disabled.length} 个工具，默认关服务器勾回 ${enabled.length} 个`)
+            logStore('save', key, `disabled=${disabled.length} enabled=${enabled.length}`)
             sendJson(res, describeFor(workspacePath))
           } catch (e) {
             logStore('save-failed', String((e && e.stack) || e))
@@ -2550,7 +3205,7 @@ export async function apply(ctx) {
             const cwd = agent && agent.session && agent.session.header && agent.session.header.cwd
             let scoped = []
             try {
-              scoped = ctx.tools.schemas(agent).map((schema) => schema && schema.name).filter((name) => typeof name === 'string')
+              scoped = ctx.tools.getAll(agent).map((definition) => definition && definition.name).filter((name) => typeof name === 'string')
             } catch (e) {
               scoped = ['ERR:' + String((e && e.message) || e)]
             }
@@ -2587,18 +3242,6 @@ export async function apply(ctx) {
         sendJson(res, { ok: false, error: String((e && e.message) || e) }, 500)
       }
     },
+    })
   })
 }
-
-
-
-
-
-
-
-
-
-
-
-
-

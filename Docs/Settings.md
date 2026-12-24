@@ -6,7 +6,7 @@
 > `settingsScope`——从 0.1.0-rc.7 起官方已移除 WEB_SETTINGS_NAMESPACES 白名单，
 > 第三方命名空间对 Web 侧同样可用（见第 2 节）。
 >
-> 本仓库现成实现：`dsh-win-notify`（开关型，最简单）、`dsh-mcp-compat`（多字段 + 勾选扫描来源）。
+> 本仓库现成实现：`dsh-win-notify`（开关型，最简单）、`dsh-mcp-compat`（多字段 + 勾选项目级扫描来源）。
 
 ## 1. 官方 settings 是什么
 
@@ -174,24 +174,40 @@ function SettingsCard() {
 - `package.json` 的 `dsh.client.inject` 里**不要**再写 `settingsScope`。
 - 卡片照旧注册进官方 `settings.plugin.item` 插槽（keyed，见下节「设置卡片 UI 规范」）。
 
-### 设置卡片 UI 规范（settings.plugin.item）
+### 设置卡片 UI 规范（`plugins.bundle.config`）
 
-插件设置统一进官方「插件」设置页（「插件配置」标签页）的 `settings.plugin.item` 插槽
-（**keyed**：以卡片所编辑的 settings 命名空间为键），**不要自建 settings.section 标签页**。
+> **槽位已换**：`settings.plugin.item` 在 DSH 0.1.7（插件设置搬到「设置 → 插件」的
+> 插件页）之后就**不存在了**。继续往它注册不会报错、也不会渲染——插件列表里一切正常，
+> 就是看不到卡片。当前槽位是 **`plugins.bundle.config`**（keyed，以 bundle 的
+> **包名**为 key），由 `Slots.listSubTree` 的 `requestedRoot.available` 可验证。
+
+插件设置统一进「设置 → 插件」的插件详情页，渲染在**说明与组件列表之间**
+（`view: 'page'`）。**不要自建 `settings.section` 标签页。**
 
 - **配对机制**：Host 侧注册命名空间（`ctx.settings.register(ns, schema)`，或官方
-  `installSettingsSection`）→ `settings.describe` 返回该命名空间 → 标签页把它与
-  注册时 `key` 相同的卡片配对渲染。Host 未注册该命名空间的卡片不会被渲染。
-- **注册**：`ctx.slots.inject("settings.plugin.item", () => ctx.slots.register({
-  name: "settings.plugin.item", key: "<Host 已注册的命名空间>", id, label }, Component))`；
+  `installSettingsSection`），插件页按 bundle 包名把卡片挂到对应详情页。
+- **注册**：
+
+  ```js
+  ctx.slots.inject('plugins.bundle.config', () => ctx.slots.register({
+    name: 'plugins.bundle.config',
+    key: '<bundle 包名>',          // 只认 key，没有 id / order / label
+  }, SettingsCard))
+  ```
+
   卡片组件自包含、自行拉取 / 保存配置，**不依赖其它插件**。
-  keyed entry 不按 `order` 排序（按注册顺序渲染），`id` / `label` 仅作标识。
+- **owner props**：`{ view: 'summary' | 'page', form?: ConfigPageForm }`。
+  - `view: 'summary'` —— 插件列表里的一行话（纯文本 / 内联节点）；
+  - `view: 'page'` —— 完整表单（带保存控件）。
+  组件里请**先按 view 分流再跑 hooks**（summary 直接 return 一行文本）。
 - **卡片外壳对齐官方 PluginCard**：
   - `.pc-card{border:1px solid var(--dsw-alias-border-l2);background:var(--dsw-alias-bg-layer-3);border-radius:12px;overflow:hidden}`
   - 可折叠头部（名称 + 描述 + CSS 边框下箭头 `rotate(45deg)`，展开翻转 225deg），
     **默认闭合**
   - 展开区 `.pc-body{border-top:1px solid var(--dsw-alias-border-l2);padding:14px 16px}`
 - **无设置项的插件不加卡片**（避免空卡）。
+- 现成实现：`dsh-mcp-compat`（多字段 + 勾选扫描来源）、`dsh-win-notify` /
+  `dsh-version-control`（开关 / 单字段 + 打开配置文件）。
 
 ## 4. 落盘验证
 

@@ -116,9 +116,56 @@ test('apply 挂载一个继承自 basic 的子类，并注入官方 Config 之�
   assert.equal(typeof Engine, 'function')
 
   const instance = new Engine(ctx)
-  // 阈值沿用官方默认（auto 打开）
-  assert.deepEqual(Engine.lastConfig, { auto: true })
+  // 高频默认：25% 水位 + 官方保留/余量；auto 打开
+  assert.deepEqual(Engine.lastConfig, {
+    auto: true,
+    thresholdRatio: 0.25,
+    retainRatio: 0.16,
+    headroomTokens: 65536,
+    compactionRetries: 1,
+  })
   assert.equal(instance.toolStepsSinceFold.size, 0)
+})
+
+test('自动折叠水位与保留策略可配置，并原样传给官方 basic', async () => {
+  resetStore()
+  const ctx = makeFakeCtx(async function* () { yield { text: 'CLAIM: x' } })
+  await apply(ctx, {
+    thresholdRatio: 0.2,
+    retainRatio: 0.1,
+    headroomTokens: 4096,
+    compactionRetries: 0,
+    minToolStepsBetweenFolds: 1,
+    persist: false,
+  })
+  new (ctx._mounted[0])(ctx)
+  assert.deepEqual(ctx._mounted[0].lastConfig, {
+    auto: true,
+    thresholdRatio: 0.2,
+    retainRatio: 0.1,
+    headroomTokens: 4096,
+    compactionRetries: 0,
+  })
+})
+
+test('运行期状态发布给 Host：阈值、步数闸门与最近触发来源', async () => {
+  resetStore()
+  delete globalThis.__dcoRuntime
+  const ctx = makeFakeCtx(async function* () { yield { text: 'CLAIM: x' } })
+  await apply(ctx, { persist: false })
+  const engine = new (ctx._mounted[0])(ctx)
+  await engine.compactIfNeeded(agent, 'pressure', { aborted: false })
+  const state = globalThis.__dcoRuntime.sessions['sess-1']
+  assert.equal(state.thresholdRatio, 0.25)
+  assert.equal(state.retainRatio, 0.16)
+  assert.equal(state.minToolSteps, 3)
+  assert.equal(state.stepsSinceFold, 0)
+  assert.equal(state.lastTrigger, 'pressure')
+  assert.equal(state.activeTrigger, null)
+
+  requestFold('sess-1')
+  await engine.compactIfNeeded(agent, 'pressure', { aborted: false })
+  assert.equal(globalThis.__dcoRuntime.sessions['sess-1'].lastTrigger, 'manual')
 })
 
 test('折叠准入：首折放行；之后不足工具步则拒绝；够了再放行', async () => {
@@ -200,6 +247,7 @@ test('summarize 产出卡片：结论/证据内联，系统提示词不进卡片
   assert.equal(landed.start, 5)
   assert.equal(landed.end, 9)
   assert.equal(landed.tokens, 900)
+  assert.equal(landed.trigger, 'pressure')
   assert.equal(pendingSpan('sess-1'), undefined)
 })
 

@@ -1,12 +1,14 @@
 // ═══════════════════════════════════════════════════════════════════════════
 // dsh-win-notify — Client 半侧（__ModuleLoader__ 静态格式，由 dsh-client-modules 提供）
 //
-// 1) 设置卡片：注册进官方「插件」设置页（settings.plugin.item，keyed 插槽，
-//    以本插件 Host 侧注册的 settings 命名空间 dsh-win-notify 为键）：
+// 1) 设置卡片：注册进官方「插件」页的 bundle 配置槽（plugins.bundle.config，
+//    key = bundle 包名 dsh-win-notify），渲染在插件详情页的说明与组件列表之间：
 //    · 总开关 + 三类时机开关（权限申请 / 提问 / 运行停止）
 //    · 通知时机：总是通知 / 仅页面在后台时
 //    · 实时显示当前页面状态（前台/后台）——仅后台模式依赖它
 //    配置经本插件自己的 /win-notify/config 路由读写（Host 侧 ctx.settings 落盘）。
+//    注意：旧宿主用的是 settings.plugin.item，DSH 0.1.7（插件设置搬到「设置 → 插件」
+//    插件页）之后该槽位已不存在，继续注册会静默不渲染。
 // 2) 页面可见性上报：浏览器 document.visibilityState 自动给出「标签页隐藏 /
 //    窗口最小化 / 被遮挡」状态（无需鼠标检测），变化时 POST 给 Host。
 // ═══════════════════════════════════════════════════════════════════════════
@@ -91,7 +93,21 @@ window.__ModuleLoader__.load({
 				return () => document.removeEventListener("visibilitychange", reportVisible);
 			});
 
-			function SettingsCard() {
+			// 设置卡片：注册进官方「插件」页的 bundle 配置槽（`plugins.bundle.config`，
+			// key = bundle 包名 `dsh-win-notify`），渲染在插件详情页的说明与组件列表之间。
+			//
+			// 历史：旧宿主用的是 `settings.plugin.item`（keyed 卡片）。DSH 0.1.7 起插件设置
+			// 搬到「设置 → 插件」的插件页，那个槽已不存在——继续注册只会静默不渲染
+			// （插件列表里一切正常，就是看不到卡片）。
+			// owner props：`view: 'summary' | 'page'`——summary 给插件列表用一行话，page 才是完整表单。
+			function SettingsCard({ view }) {
+				if (view === "summary") {
+					const lang = activeLang();
+					return react.createElement("span", null,
+						lang === "en"
+							? "Native Windows toasts on approval, question, and run done"
+							: "权限申请 / 提问 / 运行停止时弹 Windows 原生吐司");
+				}
 				const [cfg, setCfg] = react.useState({
 					enabled: true, notifyApproval: true, notifyQuestion: true, notifyDone: true,
 					mode: "always", pageVisible: true, loading: true, status: "", rev: 0,
@@ -229,14 +245,12 @@ window.__ModuleLoader__.load({
 				);
 			}
 
-			// 注册为官方「插件」设置页的一张卡片（settings.plugin.item 为 keyed 插槽，
-			// key = Host 侧注册的 settings 命名空间，配对后由「插件配置」标签页渲染）
-			ctx.slots.inject("settings.plugin.item", () => ctx.slots.register({
-				name: "settings.plugin.item",
+			// 注册为官方「插件」页的 bundle 配置槽（`plugins.bundle.config`，key = 包名）。
+			// 与官方插件（shell / agent-loop / subagent / web-search）的配置页同一套机制：
+			// 卡片自包含，配置经本插件的 /win-notify/config 路由读写，落盘走 Host 的 ctx.settings。
+			ctx.slots.inject("plugins.bundle.config", () => ctx.slots.register({
+				name: "plugins.bundle.config",
 				key: "dsh-win-notify",
-				id: "win-notify-settings",
-				order: 40,
-				label: "Windows 通知",
 			}, SettingsCard));
 		}
 

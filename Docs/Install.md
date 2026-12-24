@@ -9,7 +9,7 @@
 
 | 插件 | 用途 | 安装命令 |
 |---|---|---|
-| `dsh-mcp-compat` | 自动读取 `.mcp.json` / `opencode.json` / `.cursor/mcp.json` / `.codex/config.toml` 等标准 MCP 配置并连接 | `dsh plugin --profile web add "github:yzlin499/dsh-yzlin499-easy-plugins#path:/dsh-mcp-compat"` |
+| `dsh-mcp-compat` | 自动读取工作区根目录的标准 MCP 配置（项目级：`.mcp.json` / `opencode.json` / `.cursor/mcp.json` / `.codex/config.toml`）并连接；用户级配置由官方 Connectors 页管理 | `dsh plugin --profile web add "github:yzlin499/dsh-yzlin499-easy-plugins#path:/dsh-mcp-compat"` |
 | `dsh-version-control` | 官方 `ui-sidebar-right` 侧边栏里的 Git / SVN 版本控制 | `dsh plugin --profile web add "github:yzlin499/dsh-yzlin499-easy-plugins#path:/dsh-version-control"` |
 | `dsh-ctx-menu` | 右键增强：侧栏行复用官方菜单，正文文件行给自定义动作 | `dsh plugin --profile web add "github:yzlin499/dsh-yzlin499-easy-plugins#path:/dsh-ctx-menu"` |
 | `dsh-win-notify` | Windows 原生吐司通知（权限申请 / 提问 / 运行结束） | `dsh plugin --profile web add "github:yzlin499/dsh-yzlin499-easy-plugins#path:/dsh-win-notify"` |

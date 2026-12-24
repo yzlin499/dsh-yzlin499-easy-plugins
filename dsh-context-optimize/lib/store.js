@@ -49,6 +49,7 @@ function normalize(sessionId, span) {
     nodes: Number(span.nodes) || 0,
     start: span.start ?? null,
     end: span.end ?? null,
+    trigger: typeof span.trigger === 'string' ? span.trigger : null,
     at: Number(span.at) || Date.now(),
     path: span.path ?? null,
     sessionId: String(sessionId ?? ''),

@@ -60,17 +60,19 @@ test('outlineRows 把 Host 载荷整理成行，缺字段降级', () => {
     entries: [
       { tokens: 48213, nodes: 546, at: Date.UTC(2026, 10, 28, 12, 30), trigger: 'pressure' },
       { tokens: 8000, nodes: 120, at: 0, trigger: 'context-overflow' },
+      { tokens: 9000, nodes: 90, at: 0, trigger: 'manual' },
       {},
     ],
   })
-  assert.equal(rows.length, 3)
+  assert.equal(rows.length, 4)
   assert.equal(rows[0].tokens, '48.2K')
   assert.equal(rows[0].nodes, '546')
   assert.equal(rows[0].trigger, 'pressure')
   assert.equal(rows[1].trigger, 'overflow')
-  assert.equal(rows[2].tokens, '—')
-  assert.equal(rows[2].nodes, '—')
-  assert.equal(rows[2].time, '—')
+  assert.equal(rows[2].trigger, 'manual')
+  assert.equal(rows[3].tokens, '—')
+  assert.equal(rows[3].nodes, '—')
+  assert.equal(rows[3].time, '—')
   assert.deepEqual(outlineRows(undefined), [])
 })
 
@@ -91,6 +93,7 @@ test('formatTokens / formatTime / translate 的边界', () => {
   assert.equal(formatTime('not-a-date'), '—')
   assert.match(formatTime(Date.now()), /^\d{2}:\d{2}$/)
   assert.equal(translate(DICT.zh, 'gateWait', { n: 3 }), '距下次可折还需 3 个工具步')
+  assert.match(translate(DICT.zh, 'autoRule', { p: 25, r: 16 }), /25%.*16%/)
   assert.equal(translate(DICT.en, 'none', {}), 'Nothing folded in this session yet.')
   assert.equal(translate(DICT.zh, 'missing-key', {}), 'missing-key')
 })

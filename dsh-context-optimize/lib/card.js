@@ -279,7 +279,10 @@ export function renderCard(facts, meta = {}) {
     // 有了 ask/expand 工具后才渲染取回段：没有工具却写「可以问」，
     // 等于教模型去调用一个不存在的工具。
     if (meta.retrieval === true) {
-      const rows = [`ask ${id} "<question>"`, `expand ${id} ${L.full}`]
+      const rows = [
+        `ask_folded(spanId="${id}", question="<question>")`,
+        `expand_folded(spanId="${id}", offset=0, limit=6000)`,
+      ]
       if (meta.archive?.truncated === true) rows.push(`⚠ ${L.truncated}`)
       parts.push(section(L.retrieve, rows, L))
     }

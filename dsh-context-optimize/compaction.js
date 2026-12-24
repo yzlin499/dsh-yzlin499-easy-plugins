@@ -43,8 +43,23 @@ import { join } from 'node:path'
 export const name = 'dsh-context-optimize-compaction'
 
 const DEFAULTS = {
+  /**
+   * 自动折叠水位（占上下文窗口的比例）。
+   *
+   * 官方 compaction-basic 默认是 0.8，且还要先扣掉输出预留与 64K 余量；
+   * 对 1M 窗口、300K 输出预留的模型，实际要到约 63.4% 才触发。
+   * 这个模式下折叠是常态：上下文刚过四分之一就折，折完只保留近期一段，
+   * 让后续很长一段时间都处在低水位。
+   */
+  thresholdRatio: 0.25,
+  /** 近期逐字保留比例；沿用官方默认 16%（相对 W - 输出预留）。 */
+  retainRatio: 0.16,
+  /** 输出预留之外的额外压力余量；沿用官方默认 64K。 */
+  headroomTokens: 65_536,
+  /** 压完仍高于水位时的额外重试次数；沿用官方默认 1。 */
+  compactionRetries: 1,
   /** 距上次折叠至少经过多少个工具步才允许再折；0 表示不设闸门。 */
-  minToolStepsBetweenFolds: 6,
+  minToolStepsBetweenFolds: 3,
   /** 巡航（写卡）用的路由；留空则跟随当前请求路由。 */
   cruiseProvider: '',
   cruiseModel: '',
@@ -64,6 +79,8 @@ const DEFAULTS = {
 
 export async function apply(ctx, config = {}) {
   const options = { ...DEFAULTS, ...config }
+  const runtime = (globalThis.__dcoRuntime ??= { sessions: {} })
+  runtime.sessions ??= {}
 
   const basicMod = await ctx.loader.import('@deepseek-ai/dsh-compaction-basic')
   const llmMod = await ctx.loader.import('@deepseek-ai/dsh-llm')
@@ -83,8 +100,16 @@ export async function apply(ctx, config = {}) {
 
   class ContextOptimizeCompaction extends BasicCompactionEngine {
     constructor(innerCtx) {
-      // 阈值/保留策略沿用官方默认；本包只接管「什么时候折」与「折成什么」。
-      super(innerCtx, { auto: true })
+      // 低水位与保留策略交给官方 BasicCompactionEngine 计算：
+      //   threshold = floor(min(W × thresholdRatio, W - 输出预留 - headroomTokens))
+      // 1M 窗口 / 300K 输出预留时，0.25 对应 250K tok，而不是官方的 ~634K tok。
+      super(innerCtx, {
+        auto: true,
+        thresholdRatio: options.thresholdRatio,
+        retainRatio: options.retainRatio,
+        headroomTokens: options.headroomTokens,
+        compactionRetries: options.compactionRetries,
+      })
 
       /** sessionId → 自上次折叠以来的工具步数 */
       this.toolStepsSinceFold = new Map()
@@ -94,11 +119,16 @@ export async function apply(ctx, config = {}) {
       this.lastCard = new Map()
       /** sessionId → 最近一次成功提交的区间信息（compaction/summary 给的） */
       this.lastSummary = new Map()
+      /** sessionId → 本次 compactIfNeeded 的触发来源（summary/end 事件期间有效） */
+      this.foldTrigger = new Map()
+      /** sessionId → 最近一次落地的触发来源，供侧边栏显示 */
+      this.lastTrigger = new Map()
 
       innerCtx.on('session/event', (session, event) => {
         const key = session?.id ?? 'unknown'
         if (event?.type === 'tool/call') {
           this.toolStepsSinceFold.set(key, (this.toolStepsSinceFold.get(key) ?? 0) + 1)
+          this.publishRuntime(key)
           return
         }
         if (event?.type === 'compaction/summary') {
@@ -107,6 +137,8 @@ export async function apply(ctx, config = {}) {
             end: event.data?.shadowedRange?.end ?? null,
             tokens: Number(event.data?.shadowedTokenCount) || 0,
             nodes: Array.isArray(event.data?.shadowedSeqs) ? event.data.shadowedSeqs.length : 0,
+            trigger: this.foldTrigger.get(key)
+              ?? (event.data?.sourceCommandId ? 'manual' : 'pressure'),
           })
           return
         }
@@ -116,12 +148,30 @@ export async function apply(ctx, config = {}) {
         if (event.data?.error !== undefined) {
           const dropped = dropPending(key)
           if (dropped) this.ctx.logger?.warn?.('[context-optimize] 折叠未提交，已丢弃这一段归档登记')
+          this.publishRuntime(key)
           return
         }
         const patch = this.lastSummary.get(key) ?? {}
         this.lastSummary.delete(key)
         commitPending(key, patch)
+        this.publishRuntime(key)
       })
+    }
+
+    /** 把侧边栏要显示的实时状态发布到同一进程的 Host 半侧。 */
+    publishRuntime(sessionId) {
+      const key = String(sessionId)
+      runtime.sessions[key] = {
+        stepsSinceFold: this.toolStepsSinceFold.get(key) ?? 0,
+        hasFolded: this.hasFolded.has(key),
+        minToolSteps: options.minToolStepsBetweenFolds,
+        thresholdRatio: options.thresholdRatio,
+        retainRatio: options.retainRatio,
+        headroomTokens: options.headroomTokens,
+        activeTrigger: this.foldTrigger.get(key) ?? null,
+        lastTrigger: this.lastTrigger.get(key) ?? null,
+        updatedAt: Date.now(),
+      }
     }
 
     /** 折叠准入：首折放行；之后要求「连续做过若干工具步」，溢出恢复永远放行。
@@ -137,21 +187,35 @@ export async function apply(ctx, config = {}) {
     async compactIfNeeded(agent, trigger, signal) {
       const sessionId = agent.session.id
       const requested = hasFoldRequest(sessionId)
-      if (trigger === 'pressure' && !requested && !this.admitted(agent)) return null
+      if (trigger === 'pressure' && !requested && !this.admitted(agent)) {
+        this.publishRuntime(sessionId)
+        return null
+      }
       if (requested) consumeFoldRequest(sessionId)
+      const kind = requested ? 'manual' : trigger === 'context-overflow' ? 'overflow' : 'pressure'
+      this.foldTrigger.set(sessionId, kind)
+      this.publishRuntime(sessionId)
       // 主动折叠：借用官方 context-overflow 分支——它就是
       // `selectCompactableRange(session, measure, 0)` + `compactRegion`，
       // 所以「水位以下什么都不做」的旧毛病没有了。
       const effective = requested ? 'context-overflow' : trigger
-      const result = await super.compactIfNeeded(agent, effective, signal)
+      let result
+      try {
+        result = await super.compactIfNeeded(agent, effective, signal)
+      } finally {
+        this.foldTrigger.delete(sessionId)
+        this.publishRuntime(sessionId)
+      }
       if (result !== null && result !== undefined) {
         this.hasFolded.add(sessionId)
         this.toolStepsSinceFold.set(sessionId, 0)
+        this.lastTrigger.set(sessionId, kind)
       } else if (requested) {
         // 没有可折的安全区间：如实告诉下一轮（回执已经承诺过要折）。
         this.ctx.logger?.info?.('[context-optimize] 主动折叠：当前没有安全可折的区间')
         dropPending(sessionId)
       }
+      this.publishRuntime(sessionId)
       return result
     }
 
@@ -199,6 +263,7 @@ export async function apply(ctx, config = {}) {
           tokens: shadowedTokens,
           card: text,
           at: Date.now(),
+          trigger: this.foldTrigger.get(sessionId) ?? null,
         }, transcript)
         if (!saved.ok) {
           this.ctx.logger?.warn?.(`[context-optimize] 归档落盘失败（本进程内仍可取回）：${saved.error}`)

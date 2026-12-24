@@ -15,9 +15,38 @@ import { existsSync, readFileSync, readdirSync } from 'node:fs'
 import { homedir } from 'node:os'
 import { join } from 'node:path'
 import { zstdDecompressSync } from 'node:zlib'
+import { archiveRoot } from './lib/archive.js'
 
 const ENDPOINT = '/context-optimize/outline'
 const MAX_ENTRIES = 50
+const DEFAULT_MIN_TOOL_STEPS = 3
+const DEFAULT_THRESHOLD_RATIO = 0.25
+const DEFAULT_RETAIN_RATIO = 0.16
+
+function safeId(value) {
+  return String(value ?? '').replace(/[^A-Za-z0-9_.-]/gu, '_').slice(0, 120)
+}
+
+/** 进程重启后先从磁盘归档索引恢复「折过哪些段」，等新事件到来再继续追加。 */
+function readDiskEntries(sessionId) {
+  try {
+    const root = archiveRoot(process.env, process.env.USERPROFILE ?? process.env.HOME ?? '')
+    const file = join(root, safeId(sessionId), 'index.json')
+    if (!existsSync(file)) return []
+    const parsed = JSON.parse(readFileSync(file, 'utf8'))
+    if (!Array.isArray(parsed)) return []
+    return parsed.slice(-MAX_ENTRIES).map((entry) => ({
+      tokens: Number(entry?.tokens) || 0,
+      nodes: Number(entry?.nodes) || 0,
+      start: entry?.start ?? null,
+      end: entry?.end ?? null,
+      at: Number(entry?.at) || 0,
+      trigger: typeof entry?.trigger === 'string' ? entry.trigger : null,
+    }))
+  } catch {
+    return []
+  }
+}
 
 /** 这个会话跑在哪个模式（agent preset）上。
  *
@@ -83,12 +112,17 @@ export function apply(ctx) {
     const sessionId = session?.id
     if (sessionId === undefined || sessionId === null) return
     const entries = history.get(sessionId) ?? []
+    const runtime = globalThis.__dcoRuntime?.sessions?.[String(sessionId)]
+    const trigger = event.data?.sourceCommandId
+      ? 'manual'
+      : (runtime?.activeTrigger ?? runtime?.lastTrigger ?? 'pressure')
     entries.push({
       tokens: Number(event.data?.shadowedTokenCount) || 0,
       nodes: Array.isArray(event.data?.shadowedSeqs) ? event.data.shadowedSeqs.length : 0,
       start: event.data?.shadowedRange?.start ?? null,
       end: event.data?.shadowedRange?.end ?? null,
       at: Number(event.time) || Date.now(),
+      trigger,
     })
     history.set(sessionId, entries.slice(-MAX_ENTRIES))
   })
@@ -113,7 +147,15 @@ export function apply(ctx) {
             return
           }
           const sessionId = url.searchParams.get('session') ?? ''
-          const entries = history.get(sessionId) ?? []
+          let entries = history.get(sessionId) ?? []
+          if (entries.length === 0) {
+            const fromDisk = readDiskEntries(sessionId)
+            if (fromDisk.length > 0) {
+              history.set(sessionId, fromDisk)
+              entries = fromDisk
+            }
+          }
+          const runtime = globalThis.__dcoRuntime?.sessions?.[sessionId] ?? null
           const resolved = presetOf(ctx, sessionId)
           const body = {
             sessionId,
@@ -121,6 +163,10 @@ export function apply(ctx) {
             tokens: entries.reduce((sum, entry) => sum + entry.tokens, 0),
             nodes: entries.reduce((sum, entry) => sum + entry.nodes, 0),
             entries,
+            thresholdRatio: runtime?.thresholdRatio ?? DEFAULT_THRESHOLD_RATIO,
+            retainRatio: runtime?.retainRatio ?? DEFAULT_RETAIN_RATIO,
+            minToolSteps: runtime?.minToolSteps ?? DEFAULT_MIN_TOOL_STEPS,
+            stepsSinceFold: runtime?.stepsSinceFold ?? 0,
             // 客户端拿它判断「这一页该不该显示大纲」：只有上下文优化模式才有意义。
             preset: resolved.preset,
             // 诊断：preset 是从服务拿的、还是从会话头文件兜底拿的。

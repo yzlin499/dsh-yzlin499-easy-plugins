@@ -1,8 +1,9 @@
 # dsh-mcp-compat
 
-DSH plugin: **standard MCP config compatibility**. Automatically reads the MCP
-config files of mainstream agents and mounts every MCP server as an
-`@deepseek-ai/dsh-mcp-client` instance; tools appear as `mcp__<name>__*`.
+DSH plugin: **standard MCP config compatibility (project level)**. Automatically
+reads the MCP config files mainstream agents keep in a **workspace root** and mounts
+every MCP server as an `@deepseek-ai/dsh-mcp-client` instance; tools appear as
+`mcp__<name>__*` and are visible only to sessions whose `cwd` belongs to that workspace.
 
 ## Install
 
@@ -12,38 +13,41 @@ dsh plugin --profile web add "github:yzlin499/dsh-yzlin499-easy-plugins#path:/ds
 
 Restart DSH Web to activate.
 
-## Supported config sources (project + user level; user level wins on name conflicts)
+## Supported config sources (project level only)
 
 - `.mcp.json` — Claude Code / Codex / Cursor convention (`mcpServers`; stdio / Streamable HTTP)
 - `opencode.json` / `opencode.jsonc` — opencode convention (`mcp` key, command array / url / enabled)
 - `.cursor/mcp.json` — Cursor convention (same `mcpServers`)
 - `.codex/config.toml` — Codex convention (`[mcp_servers.<name>]`; `enabled = false` is skipped)
-- User home: `~/.mcp.json`, `~/.cursor/mcp.json`, `~/.codex/config.toml`,
-  `~/.config/opencode/opencode.json`
 
-**Name conflicts: user level beats project level.** A server name is mounted only
-once. If some project also defines a server with the same name (e.g. the project of
-the MCP server itself ships an `.mcp.json`), the user-level entry takes the name over
-and the server stays globally available. Otherwise the project entry "hijacks" the
-name into project scope, its tools are visible only inside that project, and every
-other workspace loses the tools of that globally-configured MCP server.
+### Division of labour with the official connector
+
+| Where the config lives | Owner | How to use it |
+|---|---|---|
+| Workspace root (`.mcp.json` / `opencode.json` / `.cursor/mcp.json` / `.codex/config.toml`) | **This plugin** | Drop the file in; it mounts automatically, scoped per workspace |
+| User level (`~/.codex/config.toml`, `~/.claude.json`, `~/.cursor/mcp.json`, `~/.config/opencode/opencode.json`, `~/.mcp.json`) | **The official Connectors page** (Plugins → Connectors → Add / Import MCP server) | Official writes the server as a profile row, available globally; this plugin no longer scans the home directory |
+
+The official Connectors page adds / edits / tests / enables and disables any stdio or
+Streamable HTTP server, and imports once from Codex's user config and Claude Code's
+`~/.claude.json` (user + local scope). Mounting both would fight over the same
+`serverName`, so this plugin stays project-level.
+
+The home directory is never scanned as a project root, even when DSH registers it as a
+workspace (`~/.codex/config.toml` and friends *are* the user-level config). When a
+project entry shares a name with an official profile row, **the global official mount
+wins** and this plugin skips the entry with one log line.
+
+A server name that appears in several workspaces is mounted only once (the first scan
+wins: the official `dsh-mcp-client` requires `serverName` to be unique inside one
+registration scope).
 
 ## Usage
 
-Drop any of the config files above into a workspace root (or the user home) and
-it takes effect automatically — no DSH configuration needed. Project-level MCP
-tools are visible only to agents whose `cwd` belongs to that workspace (the root
-itself **and any subdirectory** count as belonging, so a session opened in a
-subdirectory keeps its own tools), while user-level MCP tools remain shared
-globally. Project stdio servers start with the
-workspace root as their working directory; user-level stdio servers start with the
-**workspace of the current session** (matching how Claude Code / Codex / opencode
-spawn MCP servers with the current project directory) — many MCP servers (codegraph,
-for example) decide their tool set from the indexed project at `cwd`, so pinning the
-user home makes them register **zero tools**. Switching workspaces remounts them
-automatically. Note there is only **one** mount instance, following the workspace of
-the most recent session: if two sessions from different workspaces are open at the
-same time, that user-level stdio server serves only one of those directories.
+Drop any of the config files above into a workspace root and it takes effect
+automatically — no DSH configuration needed. Project-level MCP tools are visible only
+to agents whose `cwd` belongs to that workspace (the root itself **and any
+subdirectory** count as belonging, so a session opened in a subdirectory keeps its own
+tools). Project stdio servers start with the workspace root as their working directory.
 
 ### Project servers are mounted only for the ACTIVE workspace
 
@@ -57,9 +61,7 @@ project you are not even working in. So:
   workspaces are neither mounted nor registered, so they never appear in another
   project's session (e.g. `riderMcp` belongs to YunLiu and is absent — tools included —
   from a YZLWork session).
-- User-level servers (`~/.codex`, `~/.config/opencode`, `~/.mcp.json`, `~/.cursor`) are
-  always mounted.
-- On a cold start with no session yet, only user-level servers are mounted; opening or
+- On a cold start with no session yet, nothing is mounted; opening or
   creating a session mounts that workspace's project servers within 500ms (usable from
   the next model step).
 - If sessions from **two different workspaces are in use at the same time**, both sides'
@@ -88,46 +90,111 @@ names that belong to **other** workspaces. Rules:
 
 ### Per-workspace tool gating: right-click a workspace → "MCP tools…"
 
-This controls **only the tools dsh-mcp-compat injects** (`mcp__<server>__<tool>`); it never
-touches built-in tools or tools registered by other plugins. The entry lives in the
-sidebar workspace row's context / ellipsis menu (the official `workspace` target, order
-200, between "Rename" and "Delete workspace"):
+The panel manages **every tool visible in that workspace** — **including the user-level
+servers mounted by the official Connectors page** (switched-off / disconnected servers are
+listed too, so their tools can be preset to off) — in two kinds of groups:
+
+- **MCP server groups**, keyed by the `mcp__<server>__` prefix — **regardless of who mounted
+  the server**. Large servers mounted by the system itself (e.g. `rea`, with a hundred-odd
+  tools) show up here too and can be switched off as a group (the `system` badge marks servers
+  this plugin did not mount).
+- **Plugin tools**: non-MCP tools added by plugins (they have no server layer). **DSH's own
+  built-ins (`read` / `write` / `pwsh` / `todo_write`, …) are never listed** — they are always
+  enabled and neither the panel nor the settings page offers to switch them off.
+
+The entry lives in the sidebar workspace row's context / ellipsis menu (the official
+`workspace` target, order 200, between "Rename" and "Delete workspace"):
 
 1. Right-click a workspace → **MCP tools…**;
-2. the panel lists every MCP tool **visible** in that workspace, grouped by server, with a
-   `project` / `user` badge, an `offline` marker, and per-server "Enable all" / "Disable
-   all";
+2. the panel lists the tools **visible** in that workspace, grouped by server or the plugin
+   group, with a `project` / `system` badge, an `offline` marker, and per-group
+   "Enable all" / "Disable all";
 3. unchecking a tool means **the model cannot see it and cannot execute it in this
    workspace** (the visible set and the execution refusal read the same state, so it
    cannot be side-stepped);
 4. saving is **immediate** — no restart, no reconnect, no new session.
 
-The scope rules are identical to the ones above: **user-level** servers (`~/.mcp.json`,
-etc.) are visible across the whole profile, and disabling a tool in one workspace only
-affects that workspace; **project-level** servers are only visible in their own workspace,
-so their disabled entries only apply there. Attribution uses the workspace root containing
-the session `cwd` (the root itself and any subdirectory both match), so sessions opened in
-a subdirectory are covered too.
+Disabling a tool in one workspace only affects that workspace: **project-level** servers
+are only visible in their own workspace; **system-mounted** MCP servers (mounted by the
+official Connectors page, other plugins, or a preset — `rea`, for example) are visible
+across the whole profile; **plugin tools** are preset-scoped registrations, gated per
+workspace. Attribution uses the workspace root containing the session `cwd` (the root
+itself and any subdirectory both match), so sessions opened in a subdirectory are covered
+too.
 
-Persistence: **`<DSH home>/mcp-compat.json`** (default `~/.dsh/mcp-compat.json`), shaped like
-`{ "workspaceTools": [{ "path": "<workspace root>", "disabled": ["mcp__ue__play"] }] }`.
+**Off by default** (two sections on the plugin's configuration area) has two dimensions:
+
+- **Servers off by default**: checking a server makes all of its tools invisible by default in
+  every workspace. The list is derived from the live tool set, so **every** mounted server
+  appears (including system-mounted ones) — ideal for `rea`-sized servers;
+- **Plugin tools off by default**: the per-tool dimension, listing **only plugin-added** non-MCP
+  tools. DSH's own built-ins are never listed and stay on. MCP tools can also be switched off
+  one by one (turning off a whole server is usually cheaper).
+
+Both are only *defaults*: checking a tool in the workspace panel enables it **for that
+workspace only** (written to that workspace's `enabled` exception list). A server that is off
+by default can also be injected / called temporarily from the right-sidebar **MCP manager**.
+Saving applies immediately to all open sessions.
+
+How the origin is decided: besides `mcp__*`, the plugin scans the modules shipped under
+**the DSH installation** (`@deepseek-ai/*` packages, `defineTool({ name })` /
+`ctx.tools.register({ name })`, including constant and Config-default indirection). Names in
+that set count as DSH built-ins; when the installation cannot be scanned it falls back to a
+bundled seed list (0.2.2-rc.5). A new official tool added by a DSH upgrade may temporarily
+show up under "plugin tools" (harmless) — never the other way round.
+
+Persistence: **`<DSH home>/mcp-compat.json`** (default `~/.dsh/mcp-compat.json`), shaped like:
+
+```json
+{
+  "defaultOffServers": ["rea"],
+  "defaultOffTools": ["mcp_reconnect"],
+  "workspaceTools": [
+    { "path": "<workspace root>", "disabled": ["mcp__ue__play"], "enabled": ["mcp__rea__open_binary", "web_search"] }
+  ]
+}
+```
+
 This is a **user preference** ("I don't want these tools in this workspace"), so nothing is
 written into your project directory and no git changes appear. It deliberately does not use
 DSH's settings service (0.2.x only has describe/update — no `register` — so pushing runtime
 state there silently loses it), and it survives uninstall/reinstall. A corrupt file falls
 back field by field (`normalizeStore` is unit-tested).
 
-Known boundaries: the panel only lists tools that are **currently visible and registered** —
-an offline server's tools disappear from the list (its saved disabled entries stay in the
-store and apply again once it reconnects). `tools.restrict` trims the tool set sent to the
-model; it cannot retract usage instructions some plugins inject into the system prompt.
+Known boundaries:
+
+- the panel only lists tools that are **currently registered** — an offline server's tools
+  disappear from the list (its saved disabled entries stay in the store and apply again once
+  it reconnects);
+- a disabled plugin tool **stays listed** (the plugin remembers the last tool set it saw), so
+  you can always check it back on;
+- **plugin tools need at least one live session** to be listed (the tool set belongs to the
+  session's preset scope; sessions in this workspace are preferred, otherwise any live session
+  is used; with no live session at all the panel asks you to open one first);
+- DSH's own built-ins are not listed and cannot be switched off: even if an old config still
+  names one, it is ignored (`read` / `pwsh` / `exit_plan_mode` etc. remain available);
+- A hidden MCP server (all of its tools are hidden by default-off / this workspace's disabled
+  list / cross-workspace isolation, and no tool of it is injected into this session) disappears
+  from the system prompt: the `system-prompt/assemble` waterfall removes its name from the
+  official `dsh-mcp-resources` `MCP resource servers` list and blanks the official
+  `dsh-mcp-client` `mcp:<server>` instructions section. The server stays mounted; enabling or
+  injecting it makes the name reappear on the next assembly. `tools.restrict` itself cannot
+  retract usage instructions other plugins inject into the system prompt.
 
 ### Right-sidebar "MCP manager": temporary injection and manual calls
 
 The workspace setting decides **what stays visible**; hidden tools move into the
 **MCP manager** panel in the right sidebar (the "MCP manager" card on the sidebar start
 page, or an existing right-sidebar tab). The panel lists only the MCP tools **hidden in the
-current workspace**, grouped by server, and offers two modes:
+current workspace**, grouped by server, and offers two modes. Groups are derived from the
+`mcp__<server>__` prefix, so **servers mounted by the system** (e.g. `rea`, off by default)
+also appear here: inject them into the current session, or call them directly and write only
+the result into the chat. Plugin tools (non-MCP) do not appear here — they are managed in the
+workspace panel.
+
+**Server groups start collapsed** (showing only the server name, level badge, and tool count);
+click a server name to expand or collapse it. The toolbar's "Expand all / Collapse all"
+toggles every group, and searching expands matching servers automatically.
 
 | Mode | Behaviour | Does the tool enter the context? |
 |---|---|---|
@@ -200,13 +267,30 @@ therefore work as written — no manual `cmd /c` needed.
 
 ### Setting: choose which config sources to scan
 
-In Settings (Plugins → "MCP 兼容" card) you can tick which config-source
-families to scan (all enabled by default): Claude (`.mcp.json`), Cursor
-(`.cursor/mcp.json`), opencode, Codex (`.codex/config.toml`). Tick only the ones
-you use (e.g. just Claude) to stop scanning everything. Saving re-mounts
-immediately with the new selection.
+Open **Plugins → the dsh-mcp-compat bundle page**: the configuration area sits between the
+bundle's description (README) and its component list (the official `plugins.bundle.config`
+slot, keyed by the bundle package name). There you can tick which **project-level**
+config-source families to scan (all enabled by default): Claude (`.mcp.json`), Cursor
+(`.cursor/mcp.json`), opencode, Codex (`.codex/config.toml`). Tick only the ones you use
+(e.g. just Claude) to stop scanning everything. Saving re-mounts immediately with the new
+selection.
 
-When WSL is detected, the card also shows two WSL toggles (both on by default):
+The same area also has two **off-by-default** sections:
+
+- **默认关闭的服务器 (servers off by default)**: **user-level** servers only — the official
+  `mcp-manager` server list (disabled / disconnected included) plus system-mounted servers.
+  Ticking a server makes all of its tools invisible in every workspace by default; typical use
+  is `rea`, which registers a hundred-odd tools. **Project-level** servers are not listed here;
+  manage them per workspace via right-click workspace → "MCP tools…";
+- **默认关闭的插件工具 (plugin tools off by default)**: the per-tool dimension, listing **only
+  plugin-added** non-MCP tools. DSH's own built-ins are never listed and stay on, so everything
+  here comes from plugins you installed.
+
+Saving applies immediately to all open sessions; tools can be checked back per workspace in
+the workspace panel, or injected / called from the right-sidebar MCP manager. The plugin-tool
+list comes from live sessions' tool sets — open a session first if it is empty.
+
+When WSL is detected, the configuration area also shows two WSL toggles (both on by default):
 
 - **启用 WSL 兼容 (WSL compatibility)**: turn it off to disable the tunnel /
   URL-rewrite fallback entirely; servers are then connected as-configured.
@@ -408,7 +492,3 @@ node scripts/repair-session-ids.cjs
 It scans `<DSH_HOME>/sessions/**/*.jsonl.zstd` and only patches `user/message` events
 that lack an `id` (every other byte is preserved), then drops the matching projection
 cache. Restart DSH afterwards.
-
-
-
-

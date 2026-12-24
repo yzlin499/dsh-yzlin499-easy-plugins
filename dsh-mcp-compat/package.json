@@ -1,7 +1,7 @@
 {
   "name": "dsh-mcp-compat",
-  "version": "0.14.2",
-  "description": "DSH plugin: auto-load MCP servers from standard agent configs (.mcp.json / opencode.json / .cursor/mcp.json / .codex/config.toml), keeping project tools scoped to their workspace",
+  "version": "0.15.0",
+  "description": "DSH plugin: auto-load project-level MCP servers from standard agent configs (.mcp.json / opencode.json / .cursor/mcp.json / .codex/config.toml) and keep their tools scoped to the owning workspace; user-level MCP servers are handled by the official Connectors page",
   "type": "module",
   "main": "index.js",
   "icon": "./icon.svg",
@@ -28,7 +28,6 @@
     "test": "node --test"
   }
 }
-
 
 
 

@@ -32,13 +32,15 @@ window.__ModuleLoader__.load({
         tabDesc: '本会话的折叠状态：折了几段、多少 token、还要几步才允许再折',
         title: '上下文大纲',
         summary: '已折叠 {n} 段 · {t} tok · {nodes} 节点',
+        autoRule: '自动折叠：上下文约达到 {p}% 即触发，近期约 {r}% 原文逐字保留',
         none: '这个会话还没有折叠。',
-        noneHint: '上下文压力上来、且距上次折叠已过 {n} 个工具步后，早期任务段会被折成一页卡片。',
+        noneHint: '上下文约达到 {p}% 且距上次折叠已过 {n} 个工具步后，最早的平衡区间会自动折成一页卡片。',
         gateReady: '现在可折（已过 {n} 个工具步）',
         gateWait: '距下次可折还需 {n} 个工具步',
         entry: '{t} tok · {nodes} 节点 · {time}',
         triggerPressure: '压力触发',
         triggerOverflow: '溢出恢复',
+        triggerManual: '手动触发',
         loadFailed: '读取折叠状态失败',
         unknown: '—',
         mode: '当前模式：{name}',
@@ -51,13 +53,15 @@ window.__ModuleLoader__.load({
         tabDesc: 'Folding state for this session: spans, tokens, and the gate countdown',
         title: 'Context outline',
         summary: '{n} spans folded · {t} tok · {nodes} nodes',
+        autoRule: 'Auto-fold at ~{p}% context; the newest ~{r}% stays verbatim',
         none: 'Nothing folded in this session yet.',
-        noneHint: 'Once context pressure rises and {n} tool steps have passed since the last fold, older task spans become cards.',
+        noneHint: 'At ~{p}% context and after {n} tool steps since the last fold, the oldest balanced span automatically becomes a card.',
         gateReady: 'foldable now ({n} tool steps)',
         gateWait: '{n} more tool steps before the next fold',
         entry: '{t} tok · {nodes} nodes · {time}',
         triggerPressure: 'pressure',
         triggerOverflow: 'overflow recovery',
+        triggerManual: 'manual',
         loadFailed: 'failed to read folding state',
         unknown: '—',
         mode: 'Mode: {name}',
@@ -121,7 +125,9 @@ window.__ModuleLoader__.load({
         tokens: formatTokens(Number(entry?.tokens)),
         nodes: Number.isFinite(Number(entry?.nodes)) ? String(Number(entry.nodes)) : '—',
         time: formatTime(entry?.at),
-        trigger: entry?.trigger === 'context-overflow' ? 'overflow' : 'pressure',
+        trigger: entry?.trigger === 'context-overflow' || entry?.trigger === 'overflow'
+          ? 'overflow'
+          : entry?.trigger === 'manual' ? 'manual' : 'pressure',
       }))
     }
 
@@ -164,6 +170,38 @@ window.__ModuleLoader__.load({
       const rows = outlineRows(state)
       const gate = gateState(state)
       const modeView = describeMode(dict, state?.preset)
+      const thresholdPercent = Math.round(Number(state?.thresholdRatio ?? 0.25) * 100)
+      const retainPercent = Math.round(Number(state?.retainRatio ?? 0.16) * 100)
+      const minSteps = gate.min || 3
+      const triggerLabel = (trigger) => trigger === 'overflow'
+        ? dict.triggerOverflow
+        : trigger === 'manual' ? dict.triggerManual : dict.triggerPressure
+
+      let content
+      if (!modeView.optimize) {
+        content = React.createElement('div', { className: 'dco-panel__meta' }, dict.modeHint)
+      } else {
+        const rule = React.createElement('div', { className: 'dco-panel__meta' },
+          translate(dict, 'autoRule', { p: thresholdPercent, r: retainPercent }))
+        if (folded === 0) {
+          content = React.createElement(React.Fragment, null,
+            rule,
+            React.createElement('div', null,
+              React.createElement('div', null, dict.none),
+              React.createElement('div', { className: 'dco-panel__meta' },
+                translate(dict, 'noneHint', { n: minSteps, p: thresholdPercent }))))
+        } else {
+          content = React.createElement(React.Fragment, null,
+            rule,
+            React.createElement('div', { className: 'dco-panel__axis' },
+              rows.map((row, index) => React.createElement('div', { className: 'dco-panel__node', key: index },
+                React.createElement('span', { className: 'dco-panel__dot' }),
+                React.createElement('div', { className: 'dco-panel__entry' },
+                  translate(dict, 'entry', { t: row.tokens, nodes: row.nodes, time: row.time })),
+                React.createElement('div', { className: 'dco-panel__meta' },
+                  triggerLabel(row.trigger))))))
+        }
+      }
 
       return React.createElement('div', { className: 'dco-panel' },
         React.createElement('div', { className: 'dco-panel__head' },
@@ -178,22 +216,7 @@ window.__ModuleLoader__.load({
           translate(dict, 'mode', { name: modeView.label })),
 
         error !== null ? React.createElement('div', { className: 'dco-panel__err' }, `${dict.loadFailed}: ${error}`) : null,
-
-        !modeView.optimize
-          ? React.createElement('div', { className: 'dco-panel__meta' }, dict.modeHint)
-          : folded === 0
-            ? React.createElement('div', null,
-              React.createElement('div', null, dict.none),
-              React.createElement('div', { className: 'dco-panel__meta' },
-                translate(dict, 'noneHint', { n: gate.min || 6 })))
-            : React.createElement('div', { className: 'dco-panel__axis' },
-              rows.map((row, index) => React.createElement('div', { className: 'dco-panel__node', key: index },
-                React.createElement('span', { className: 'dco-panel__dot' }),
-                React.createElement('div', { className: 'dco-panel__entry' },
-                  translate(dict, 'entry', { t: row.tokens, nodes: row.nodes, time: row.time })),
-                React.createElement('div', { className: 'dco-panel__meta' },
-                  row.trigger === 'overflow' ? dict.triggerOverflow : dict.triggerPressure)))),
-
+        content,
         modeView.optimize
           ? React.createElement('div', { className: 'dco-panel__gate' },
             gate.ready

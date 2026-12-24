@@ -4,10 +4,46 @@
 `standard` 模式的全部插件，只把**压缩后端**换掉——历史不再被压成一段
 官方八段摘要，而是折成**一页卡片**，卡片可以问、可以展开，原文取回得到。
 
-> 状态：**v0.6.0 预览**。这一版的主线是「让取回是真的」：模型的可见内容、
+> 状态：**v0.6.2**。0.6.2 把自动折叠水位从官方默认 80% 降到 **25%**，
+> 保留近期约 16% 原文；对 1M 窗口 + 300K 输出预留，约 250K tok 就折，
+> 不再等到 60%+。侧边栏「上下文大纲」会显示自动折叠水位、触发来源和步数闸门。
+>
+> 0.6.0 的主线是「让取回是真的」：模型的可见内容、
 > 会话归属、跨重启的归档、改口后的约束都修过一遍；卡片加了「结论」与「逐字证据」；
 > 新增 `/fold-tree` 命令，主动折一次并派一个新 agent 诊断整棵折叠树。
 > 详见 [实现-v0.6-取回与诊断](../Docs/context-optimize/实现-v0.6-取回与诊断.md)。
+
+## 兼容性（DSH 升级后先看这里）
+
+本插件声明的是一个 **agent preset**，里面逐行列出官方 `standard` 模式的插件。
+DSH 把某个包改名 / 删除后，这一行就成了死引用，而失败方式**极其安静**：
+
+- 「上下文优化」从模式选择器里彻底消失；
+- 宿主侧插件列表仍报 `context-optimize-host` / `preset-context-optimize` 两行 `active`；
+- `dsh --dump-config` 也照样把旧包名原样打出来。
+
+**0.6.0 及之前就踩过一次**：DSH `0.2.3-alpha.2` 把 `@deepseek-ai/dsh-tool-office`
+改名为 `@deepseek-ai/dsh-tool-document`，preset 里还是旧名字，整个模式消失。
+
+`0.6.1` 的修法（对照 DSH `0.3.0-rc.1` 的 `standard.patch.yml`）：
+
+| 行 | 改了什么 |
+|---|---|
+| `tool-document` | 由旧名 `tool-office` / `@deepseek-ai/dsh-tool-office` 改为 `@deepseek-ai/dsh-tool-document`（`office_*` 工具随之变 `document_*`） |
+| `tool-cordis` | **新增**：官方 standard 自带 `cordis_inspect`（运行时自省服务 / 事件 / 插槽契约），本模式之前漏了 |
+| `tool-fs` | **去掉** `applyPatch: false`：官方 `0.2.3-alpha.2` 起 `applyPatch` 默认取 `edit` 的值，写死 `false` 会让本模式少一个 `apply_patch` 工具 |
+
+升级 DSH 后请跑一遍哨兵（会自己用 Electron 重新拉起，因为 `app.asar` 只有 Electron 的 fs 读得到）：
+
+```powershell
+cd dsh-context-optimize
+npm run check:preset     # 逐条解析 preset 插件名 + 与官方 standard.patch.yml 对照行 id
+```
+
+> 已知差异：本 preset 的 `skill-filesystem` **没有**配 `customSkillDirs`，
+> 所以 DSH 自带的那批技能（`dsh-doc`、`dsh-upgrade-plugin` 等）在这个模式里不可见。
+> 原因是官方那一行用 `!!js` + `baseUrl` 求值，跨 bundle 求值会失败、反而让模式消失；
+> 这里宁可少一批技能也不让模式挂掉。要补齐请改 `cordis.patch.yml` 并实测组合。
 
 ## 为什么要它
 
@@ -25,7 +61,7 @@
 - **巡航写卡**：折叠时用一次**低思考档**的模型调用产出「做了什么 + 结论 + 未闭合」，
   文件 / 命令 / 错误 / 证据行全部由**代码确定性抽取**，不交给模型编。
 - **折叠准入**：首次折叠放行；之后必须"又连续做了若干个工具步"才允许再折
-  （默认 6），避免走一步折一下。
+  （默认 3），避免走一步折一下。
 
 ## 安装
 
@@ -137,7 +173,8 @@ dsh plugin --profile web add "github:yzlin499/dsh-yzlin499-easy-plugins#path:/ds
 装好后**侧边栏多一页「上下文大纲」**（通过 `dsh-better-sidebar` 的 `ctx.betterSidebar.registerTab`
 注册，和你现在侧栏里的其它页同一套 API）：
 
-- 顶部一行汇总：`已折叠 N 段 · X tok · Y 节点`；
+- 顶部一行汇总：`已折叠 N 段 · X tok · Y 节点`，下面标明自动折叠水位
+  （默认约 25%）与保留比例（约 16%）；
 - 下面是一条竖轴，每次折叠一个节点：`48.2K tok · 546 节点 · 20:31`，并标注触发来源
   （压力触发 / 溢出恢复）；
 - 底部是闸门倒计时：`距下次可折还需 N 个工具步`，或者 `现在可折（已过 N 个工具步）`。
@@ -154,9 +191,9 @@ dsh plugin --profile web add "github:yzlin499/dsh-yzlin499-easy-plugins#path:/ds
 ## 工作原理
 
 ```
-agent/pre-step ──> 压力检查（官方阈值，默认 W×0.8）　或　下一步兑现 fold_context 的排队
+agent/pre-step ──> 压力检查（本包默认 W×0.25，保留近期 16%）　或　下一步兑现 fold_context 的排队
                      │
-                     ├─ 折叠准入闸门：距上次折叠 ≥6 个工具步？（首折 / 主动请求放行）
+                     ├─ 折叠准入闸门：距上次折叠 ≥3 个工具步？（首折 / 主动请求放行）
                      │
                      ├─ 选区（官方：最旧的一段「平衡」区间，节点 0 系统提示词永不遮蔽）
                      │
@@ -191,16 +228,22 @@ agent/pre-step ──> 压力检查（官方阈值，默认 W×0.8）　或　�
 
 | 字段 | 默认 | 含义 |
 |---|---|---|
-| `minToolStepsBetweenFolds` | `6` | 距上次折叠至少多少个工具步才允许再折；`0` 关闭闸门 |
+| `thresholdRatio` | `0.25` | 自动折叠水位（占上下文窗口比例）；官方默认 `0.8`，本包默认 25% |
+| `retainRatio` | `0.16` | 近期逐字保留比例（相对 `W - 输出预留`）；沿用官方默认 |
+| `headroomTokens` | `65536` | 输出预留之外的额外压力余量；沿用官方默认 |
+| `compactionRetries` | `1` | 压完仍高于水位时的额外重试次数；沿用官方默认 |
+| `minToolStepsBetweenFolds` | `3` | 距上次折叠至少多少个工具步才允许再折；`0` 关闭闸门 |
 | `cruiseProvider` / `cruiseModel` | `''` | 写卡用的路由；留空跟随当前请求路由 |
 | `maxTokens` | `2000` | 卡片输出上限（卡片本身应远小于它） |
 | `cardBudgetTokens` | `400` | 卡片渲染预算；超了按固定顺序丢细节 |
 | `locale` | `zh` | 卡片语言：`zh` / `en` |
-| `retrievalTools` | `true` | 是否渲染「取回」段（有 ask/expand 工具才有意义） |
+| `retrievalTools` | `true` | 是否渲染「取回」段（有 `ask_folded` / `expand_folded` 工具才有意义） |
 | `persist` | `true` | 是否写磁盘归档；`false` 只留进程内存（测试用） |
 | `spansRoot` | `''` | 归档根目录；留空按 `DSH_HOME` 推导 |
 
-阈值与保留策略（`thresholdRatio` / `retainRatio` 等）本版**沿用官方默认**，暂不在本包开放。
+自动折叠走官方 `BasicCompactionEngine` 的 pressure 路径；本包只是把
+`thresholdRatio` / `retainRatio` / `headroomTokens` / `compactionRetries`
+原样传给官方引擎。1M 窗口、300K 输出预留时，阈值 = min(1M×25%, 1M−300K−64K) = 250K tok。
 
 ## 已知限制
 
@@ -222,6 +265,7 @@ agent/pre-step ──> 压力检查（官方阈值，默认 W×0.8）　或　�
 ## 设计文档
 
 - [实现-v0.6-取回与诊断.md](../Docs/context-optimize/实现-v0.6-取回与诊断.md)
+- [实现-v0.6.2-高频自动折叠.md](../Docs/context-optimize/实现-v0.6.2-高频自动折叠.md)
 - [审核-v0.5.0-折叠架构与更新建议.md](../Docs/context-optimize/审核-v0.5.0-折叠架构与更新建议.md)
 - [设计-v0.5-四层与交接检查.md](../Docs/context-optimize/设计-v0.5-四层与交接检查.md)
 - [设计-分层折叠与巡航.md](../Docs/context-optimize/设计-分层折叠与巡航.md)

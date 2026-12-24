@@ -1,5 +1,8 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
+import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
 
 import { apply } from '../index.js'
 
@@ -84,7 +87,18 @@ test('compaction/summary 事件进账本，接口按会话汇总', () => {
   assert.equal(body.nodes, 5)
   // 客户端靠 preset 判断该不该显示大纲；假 ctx 里没有 agents，应为 null
   assert.equal(body.preset, null)
-  assert.deepEqual(body.entries[0], { tokens: 48213, nodes: 3, start: 1, end: 3, at: 1795858988000 })
+  assert.deepEqual(body.entries[0], {
+    tokens: 48213,
+    nodes: 3,
+    start: 1,
+    end: 3,
+    at: 1795858988000,
+    trigger: 'pressure',
+  })
+  assert.equal(body.thresholdRatio, 0.25)
+  assert.equal(body.retainRatio, 0.16)
+  assert.equal(body.minToolSteps, 3)
+  assert.equal(body.stepsSinceFold, 0)
 
   const other = makeRes()
   ctx._route.handler({ url: '/context-optimize/outline?session=s2', method: 'GET' }, other)
@@ -95,6 +109,61 @@ test('compaction/summary 事件进账本，接口按会话汇总', () => {
   const emptyBody = JSON.parse(empty.body)
   assert.equal(emptyBody.folded, 0)
   assert.equal(emptyBody.tokens, 0)
+})
+
+test('重启后从磁盘归档索引恢复折叠大纲', async () => {
+  const root = await mkdtemp(join(tmpdir(), 'dco-host-'))
+  const previous = process.env.DSH_HOME
+  process.env.DSH_HOME = root
+  try {
+    const dir = join(root, 'storages', 'context-optimize', 'spans', 's-disk')
+    await mkdir(dir, { recursive: true })
+    await writeFile(join(dir, 'index.json'), JSON.stringify([
+      { id: 'sp_1', tokens: 120000, nodes: 88, start: 12, end: 400, at: 1795858988000, trigger: 'pressure' },
+    ]), 'utf8')
+    const ctx = makeCtx()
+    apply(ctx)
+    const res = makeRes()
+    ctx._route.handler({ url: '/context-optimize/outline?session=s-disk', method: 'GET' }, res)
+    const body = JSON.parse(res.body)
+    assert.equal(body.folded, 1)
+    assert.equal(body.tokens, 120000)
+    assert.equal(body.nodes, 88)
+    assert.equal(body.entries[0].trigger, 'pressure')
+  } finally {
+    if (previous === undefined) delete process.env.DSH_HOME
+    else process.env.DSH_HOME = previous
+    await rm(root, { recursive: true, force: true })
+  }
+})
+
+test('运行期状态提供阈值与触发来源（overflow）', () => {
+  const previous = globalThis.__dcoRuntime
+  globalThis.__dcoRuntime = {
+    sessions: {
+      s3: { thresholdRatio: 0.2, retainRatio: 0.1, minToolSteps: 2, stepsSinceFold: 1, activeTrigger: 'overflow', lastTrigger: null },
+    },
+  }
+  try {
+    const ctx = makeCtx()
+    apply(ctx)
+    ctx._fire('session/event', { id: 's3' }, {
+      type: 'compaction/summary',
+      time: 1795858988000,
+      data: { shadowedTokenCount: 500, shadowedSeqs: [1], shadowedRange: { start: 1, end: 1 } },
+    })
+    const res = makeRes()
+    ctx._route.handler({ url: '/context-optimize/outline?session=s3', method: 'GET' }, res)
+    const body = JSON.parse(res.body)
+    assert.equal(body.entries[0].trigger, 'overflow')
+    assert.equal(body.thresholdRatio, 0.2)
+    assert.equal(body.retainRatio, 0.1)
+    assert.equal(body.minToolSteps, 2)
+    assert.equal(body.stepsSinceFold, 1)
+  } finally {
+    if (previous === undefined) delete globalThis.__dcoRuntime
+    else globalThis.__dcoRuntime = previous
+  }
 })
 
 test('未知路径 404；webServer 缺失时安静降级', () => {

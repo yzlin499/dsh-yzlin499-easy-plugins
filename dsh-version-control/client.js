@@ -531,9 +531,17 @@ window.__ModuleLoader__.load({
         (props) => h(DiffView, { ...props, ctx }),
       )), 'dsh-version-control: diff tab body')
 
-      // 设置卡片：注册进官方「插件」设置页（settings.plugin.item，keyed 插槽，
-      // key = Host 侧注册的 settings 命名空间 dsh-version-control）。
-      function SettingsCard() {
+      // 设置卡片：注册进官方「插件」页的 bundle 配置槽（`plugins.bundle.config`，
+      // key = bundle 包名 dsh-version-control）。
+      //
+      // 历史：旧宿主用的是 `settings.plugin.item`（keyed 卡片）。DSH 0.1.7 起插件设置
+      // 搬到「设置 → 插件」的插件页，那个槽已不存在——继续注册只会静默不渲染。
+      // owner props：`view: 'summary' | 'page'`——summary 给插件列表用一行话，page 才是完整表单。
+      function SettingsCard({ view }) {
+        if (view === 'summary') {
+          const labels = localeOf(ctx) === 'en' ? settingsEn : settingsZh
+          return h('span', null, labels.title)
+        }
         const [open, setOpen] = React.useState(false)
         const [rev, setRev] = React.useState(0)
         const [cfg, setCfg] = React.useState({ svnExecutable: '', detected: null, backend: null, platform: '', loading: true, status: '' })
@@ -620,12 +628,9 @@ window.__ModuleLoader__.load({
         )
       }
 
-      ctx.slots.inject('settings.plugin.item', () => ctx.slots.register({
-        name: 'settings.plugin.item',
+      ctx.slots.inject('plugins.bundle.config', () => ctx.slots.register({
+        name: 'plugins.bundle.config',
         key: 'dsh-version-control',
-        id: 'version-control-settings',
-        order: 40,
-        label: 'SVN',
       }, SettingsCard))
     }
     exports.apply = apply

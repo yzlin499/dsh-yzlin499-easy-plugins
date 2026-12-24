@@ -140,7 +140,8 @@ test('面板注册进 shell.overlay，设置卡片仍然注册', () => {
   assert.equal(icon.spec.key, 'mcp-compat.action')
   assert.equal(typeof icon.component, 'function')
 
-  const card = ctx.slotRegistrations.find((entry) => entry.spec.name === 'settings.plugin.item')
+  // 全局设置卡片：注册进插件页的 bundle 配置槽（key = bundle 包名）
+  const card = ctx.slotRegistrations.find((entry) => entry.spec.name === 'plugins.bundle.config')
   assert.ok(card, '设置卡片注册丢了')
   assert.equal(card.spec.key, 'dsh-mcp-compat')
 })

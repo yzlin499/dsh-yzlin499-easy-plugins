@@ -15,14 +15,14 @@
 
 | 目录 / 包名 | 版本 | 一句话 | 有 Client 半侧 | 有测试 |
 |---|---|---|---|---|
-| `dsh-mcp-compat` | 0.14.2 | 读取标准 MCP 配置（`.mcp.json` / `opencode.json` / `.cursor/mcp.json` / `.codex/config.toml`），挂载为 dsh-mcp-client 实例；按工作区门控工具（右键工作区 → MCP 工具…），右侧栏「MCP 管理」面板可临时注入 / 手动调用 | 是 | 是 |
-| `dsh-version-control` | 0.4.0 | 接入官方 `ui-sidebar-right` 的 Git / SVN 版本控制面板 | 是 | 是 |
+| `dsh-mcp-compat` | 0.15.0 | 读取标准 MCP 配置（**仅项目级**：`.mcp.json` / `opencode.json` / `.cursor/mcp.json` / `.codex/config.toml`；用户级交给官方 Connectors 页），挂载为 dsh-mcp-client 实例；按工作区门控工具（右键工作区 → MCP 工具…，同时管系统侧挂载的 MCP 服务器与插件追加的工具；DSH 自带内置工具不列出、始终启用），设置卡片可设「默认关闭」（按服务器 / 按插件工具），右侧栏「MCP 管理」面板可临时注入 / 手动调用 | 是 | 是 |
+| `dsh-version-control` | 0.4.1 | 接入官方 `ui-sidebar-right` 的 Git / SVN 版本控制面板 | 是 | 是 |
 | `dsh-ctx-menu` | 0.3.2 | 向 DSH 官方统一右键（`ctx.contextMenus`）贡献官方缺的动作：打开方式子菜单 / 复制相对路径 / 复制文件内容 | 是 | 是 + 静态自检 |
-| `dsh-win-notify` | 0.2.0 | Windows 原生吐司通知（权限申请 / 提问 / 运行结束）+ 设置卡片 + 打开配置文件 | 是 | 是 |
+| `dsh-win-notify` | 0.2.1 | Windows 原生吐司通知（权限申请 / 提问 / 运行结束）+ 设置卡片 + 打开配置文件 | 是 | 是 |
 | `dsh-recent-tps` | 0.1.2 | 会话统计面板加一行「最近 30 秒速度」（同 id 顶替官方 `activity` 读数） | 是 | 是 |
 | `dsh-trajectory-edit` | 0.1.1（维护中） | 轨迹面板右键：编辑 / 自动清理某条记录（帧级日志手术，备份 + 复读校验 + 回滚） | 是 | 是 |
-| `dsh-context-optimize` | 0.6.0 | 「上下文优化」会话模式（preset，继承官方 `standard`）：压缩后端换成卡片折叠 + 折叠准入，主 agent 得到 `fold_context` / `ask_folded` / `expand_folded` 三个工具（归档 = 内存 + `storages/context-optimize/spans` 磁盘索引，按 `exec.agent` 隔离，`render` 把原文真的交给模型）；卡片 v2 带「结论 + 逐字证据 + 真 token 预算」；约束账本挂在系统提示词里且永不自动作废；`/fold-tree` 主动折叠并派新 agent 诊断整棵折叠树；侧边栏一页「上下文大纲」（先判断当前模式，非优化模式只显示模式名；数据来自 Host 的 `/context-optimize/outline`） | 是 | 是 |
-| `dsh-ide-context` | 0.1.0 | IDE 上下文注入：`agent/pre-step` 里看本步认领的用户消息（`payload.messages`），用当前 agent 可见的 `*__execute_tool` 路由工具取 IDE 位置，`signature` 变了才追加一行 `form: snapshot` 的 user 消息（`用户此刻在 IDE 状态:<相对路径>:<行>:<列>`，有选区是 `…:621:2-630:7`）；工作区没有该路由工具、IDE 报的项目与会话 cwd 对不上、或调用失败都跳过。配置走 `<DSH_HOME>/ide-context.json`（不用 `ctx.settings.register`，DSH 0.2.x 没有） | 否（Host 侧工具） | 是 |
+| `dsh-context-optimize` | 0.6.2 | 「上下文优化」会话模式（preset，继承官方 `standard`）：压缩后端换成卡片折叠 + 折叠准入，**默认 25% 水位自动折叠、保留近期约 16% 原文**（官方默认 80%，对 1M 窗口实际约 63% 才折）；主 agent 得到 `fold_context` / `ask_folded` / `expand_folded` 三个工具（归档 = 内存 + `storages/context-optimize/spans` 磁盘索引，按 `exec.agent` 隔离，`render` 把原文真的交给模型）；卡片 v2 带「结论 + 逐字证据 + 真 token 预算」；约束账本挂在系统提示词里且永不自动作废；`/fold-tree` 主动折叠并派新 agent 诊断整棵折叠树；侧边栏一页「上下文大纲」（先判断当前模式，非优化模式只显示模式名；显示自动折叠水位、触发来源与步数闸门；数据来自 Host 的 `/context-optimize/outline`，重启后从磁盘归档索引恢复）。**preset 必须逐行跟上官方 `standard.patch.yml`**，`npm run check:preset` 是哨兵 | 是 | 是 |
+| `dsh-ide-context` | 0.1.1 | IDE 上下文注入：`agent/pre-step` 里看本步认领的用户消息（`payload.messages`），用当前 agent 可见的 `*__execute_tool` 路由工具取 IDE 位置，`signature` 变了才追加一行 `form: snapshot` 的 user 消息（`用户此刻在 IDE 状态:<相对路径>:<行>:<列>`，有选区是 `…:621:2-630:7`）；工作区没有该路由工具、IDE 报的项目与会话 cwd 对不上、或调用失败都跳过。配置走 `<DSH_HOME>/ide-context.json`（不用 `ctx.settings.register`，DSH 0.2.x 没有） | 否（Host 侧工具） | 是 |
 
 ### IDE 侧插件（JetBrains，不是 DSH 包）
 
@@ -156,8 +156,9 @@ Get-ChildItem -Directory -Filter 'dsh-*' | ForEach-Object { Push-Location $_; np
   - 硬编码中性色用半透明配对：浅色 `rgba(0,0,0,x)`、深色 `rgba(255,255,255,x)`。
   - 需要 JS 判断主题时：`ctx.theme.getTheme().active.colorScheme`（`'light'|'dark'`），
     或订阅 `theme/change` 事件。
-- **插件设置（settings.plugin.item）规范**：见 [Docs/Settings.md](Docs/Settings.md)；
-  现成实现参考 `dsh-win-notify`（开关型）与 `dsh-mcp-compat`（多字段型）。
+- **插件设置（`plugins.bundle.config`）规范**：见 [Docs/Settings.md](Docs/Settings.md)；
+  现成实现参考 `dsh-win-notify` / `dsh-version-control`（开关 / 单字段型）与
+  `dsh-mcp-compat`（多字段型）。旧槽位 `settings.plugin.item` 已不存在，别再用。
 - **测试**：新增或修改插件逻辑时尽量补 `test/*.test.mjs`（`node --test`，
   用 `test/fake-dom.mjs` 这类假 DOM 隔离 Client 逻辑），提交前跑一遍。
 
