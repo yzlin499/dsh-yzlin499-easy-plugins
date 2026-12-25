@@ -7,6 +7,12 @@
 > 第三方命名空间对 Web 侧同样可用（见第 2 节）。
 >
 > 本仓库现成实现：`dsh-win-notify`（开关型，最简单）、`dsh-mcp-compat`（多字段 + 勾选项目级扫描来源）。
+>
+> **DSH 0.4.0-alpha.1 现状提醒（2026-12-25）**：当前官方 `settings` 服务（`SettingsForms`）只提供
+> `describe` / `update` / `replace` / `mutate`，**没有 `register()`**；`dsh-win-notify`、
+> `dsh-mcp-compat`、`dsh-version-control` 已改用插件自己的 JSON 文件持久化（`<DSH_HOME>/*.json`），
+> 设置卡片仍注册到 `plugins.bundle.config`。下文关于 `ctx.settings.register` / `scope.get/update`
+> 的写法是 0.2/0.3 时代的历史指南，留作参考，新插件不要直接照抄。
 
 ## 1. 官方 settings 是什么
 

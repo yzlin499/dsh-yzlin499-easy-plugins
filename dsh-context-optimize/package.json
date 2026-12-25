@@ -1,6 +1,6 @@
 {
   "name": "dsh-context-optimize",
-  "version": "0.6.2",
+  "version": "0.6.3",
   "private": true,
   "description": "上下文优化模式：以「卡片折叠」替换官方压缩后端，折叠由巡航判定、卡片可询问、归档可跨重启取回，侧边栏显示上下文大纲，/fold-tree 可主动折叠并派新 agent 诊断整棵折叠树。",
   "type": "module",
@@ -35,6 +35,8 @@
   },
   "scripts": {
     "test": "node --test \"test/*.test.mjs\"",
-    "check:preset": "node scripts/check-preset.mjs"
+    "check": "node scripts/check-preset.mjs && node scripts/check-compaction.mjs",
+    "check:preset": "node scripts/check-preset.mjs",
+    "check:compaction": "node scripts/check-compaction.mjs"
   }
 }

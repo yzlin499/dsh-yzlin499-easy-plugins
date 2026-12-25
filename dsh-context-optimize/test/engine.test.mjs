@@ -4,7 +4,7 @@ import { mkdtemp, readdir, rm } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 
-import { apply } from '../compaction.js'
+import { DEFAULTS, apply, buildBaseConfig } from '../compaction.js'
 import { configureSpans, spanStore } from '../lib/spans.js'
 import { getSpan, listSpans, pendingSpan, requestFold, resetStore } from '../lib/store.js'
 
@@ -120,9 +120,9 @@ test('apply 挂载一个继承自 basic 的子类，并注入官方 Config 之�
   assert.deepEqual(Engine.lastConfig, {
     auto: true,
     thresholdRatio: 0.25,
+    retainTail: true,
     retainRatio: 0.16,
     headroomTokens: 65536,
-    compactionRetries: 1,
   })
   assert.equal(instance.toolStepsSinceFold.size, 0)
 })
@@ -134,7 +134,6 @@ test('自动折叠水位与保留策略可配置，并原样传给官方 basic',
     thresholdRatio: 0.2,
     retainRatio: 0.1,
     headroomTokens: 4096,
-    compactionRetries: 0,
     minToolStepsBetweenFolds: 1,
     persist: false,
   })
@@ -142,10 +141,20 @@ test('自动折叠水位与保留策略可配置，并原样传给官方 basic',
   assert.deepEqual(ctx._mounted[0].lastConfig, {
     auto: true,
     thresholdRatio: 0.2,
+    retainTail: true,
     retainRatio: 0.1,
     headroomTokens: 4096,
-    compactionRetries: 0,
   })
+})
+
+test('官方 basic 配置：不再携带已移除的 compactionRetries，且显式保留原始尾部', () => {
+  assert.equal(Object.hasOwn(DEFAULTS, 'compactionRetries'), false)
+  const config = buildBaseConfig(DEFAULTS)
+  assert.equal(Object.hasOwn(config, 'compactionRetries'), false)
+  assert.equal(config.retainTail, true)
+  assert.equal(config.retainRatio, 0.16)
+  assert.equal(config.thresholdRatio, 0.25)
+  assert.equal(config.headroomTokens, 65536)
 })
 
 test('运行期状态发布给 Host：阈值、步数闸门与最近触发来源', async () => {

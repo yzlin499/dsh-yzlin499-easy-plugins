@@ -122,6 +122,12 @@ workspace. Attribution uses the workspace root containing the session `cwd` (the
 itself and any subdirectory both match), so sessions opened in a subdirectory are covered
 too.
 
+Workspace roots follow the DSH version: since `0.4.0-alpha.1` the workspace storage domain is
+v3 and `Workspace.path` is gone, so the plugin reads
+`environments.mainDirectory(defaultEnvironmentId)` for each workspace's default environment;
+older DSH versions still fall back to `Workspace.path`. Both shapes have regression tests,
+and a missing environment record never turns `undefined` into a directory.
+
 **Off by default** (two sections on the plugin's configuration area) has two dimensions:
 
 - **Servers off by default**: checking a server makes all of its tools invisible by default in

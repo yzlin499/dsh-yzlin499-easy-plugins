@@ -17,19 +17,19 @@ function mount(services) {
 function services({ cwd = 'D:\\ws\\proj', stat, apps, read } = {}) {
   return {
     sessions: { list: { getSnapshot: () => ({ byId: { s1: { cwd } } }) } },
-    'remote.workspaceFiles': {
+    'remote:workspaceFiles': {
       stat: stat ?? (async () => ({ ok: true, value: { absolutePath: 'D:\\ws\\proj\\src\\a.cpp' } })),
       read: read ?? (async () => ({ ok: true, value: { offset: 1, lines: 1, text: 'x', eof: true } })),
     },
-    'remote.session': {
-      workspacePathApplications: apps ?? (async () => ({
+    'remote:desktopFiles': {
+      applications: apps ?? (async () => ({
         ok: true,
         value: [
           { id: 'rider64.exe', name: 'Rider', default: true, icon: null },
           { id: 'code.exe', name: 'VS Code', default: false, icon: null },
         ],
       })),
-      openWorkspacePath: async () => ({ ok: true }),
+      open: async () => ({ ok: true }),
     },
   }
 }

@@ -20,21 +20,21 @@ function mountFileProvider(services) {
 function servicesWith({ cwd = 'D:\\ws\\proj', absolutePath = 'D:\\ws\\proj\\src\\a.cpp', apps = [], text = 'hello' } = {}) {
   return {
     sessions: { list: { getSnapshot: () => ({ byId: { s1: { cwd } } }) } },
-    'remote.workspaceFiles': {
+    'remote:workspaceFiles': {
       stat: async () => (absolutePath === null ? { ok: false } : { ok: true, value: { absolutePath } }),
       read: async () => ({ ok: true, value: { offset: 1, lines: 1, text, eof: true } }),
     },
-    'remote.session': {
-      workspacePathApplications: async () => ({ ok: true, value: apps }),
-      openWorkspacePath: async () => ({ ok: true, value: { opened: true } }),
+    'remote:desktopFiles': {
+      applications: async () => ({ ok: true, value: apps }),
+      open: async () => ({ ok: true, value: { opened: true } }),
     },
   }
 }
 
 test('导出契约：name / inject / version', () => {
   assert.equal(exports.name, NS)
-  assert.deepEqual(exports.inject, ['contextMenus', 'slots'], '只硬依赖官方统一右键服务')
-  assert.equal(VERSION, '0.3.2')
+  assert.deepEqual(exports.inject, ['contextMenus', 'slots', 'remote'], '只硬依赖官方统一右键、插槽与远程容器服务')
+  assert.equal(VERSION, '0.3.3')
 })
 
 test('注册形状：id 唯一、file 目标、order 300（排在官方 100/200 之后）', () => {
@@ -102,7 +102,7 @@ test('动作执行：选「打开方式」子项 → 用该应用的 id 启动�
       { id: 'code.exe', name: 'VS Code', default: false, icon: null },
     ],
   })
-  services['remote.session'].openWorkspacePath = async (request) => {
+  services['remote:desktopFiles'].open = async (request) => {
     opened = request
     return { ok: true }
   }

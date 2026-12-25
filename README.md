@@ -1,7 +1,7 @@
 # dsh-yzlin499-easy-plugins
 
 [![License: MITNC-1.0](https://img.shields.io/badge/License-MITNC--1.0-red.svg)](LICENSE)
-[![DSH](https://img.shields.io/badge/DSH-0.2.1--rc.2-blue)](https://github.com/deepseek-ai/DeepSeek-Harness)
+[![DSH](https://img.shields.io/badge/DSH-0.4.0--alpha.1-blue)](https://github.com/deepseek-ai/DeepSeek-Harness)
 
 这里有你那个毛坯房 DSH 急需加进去的小功能。大功能你再找找，小功能我就先帮你做了一批了。
 

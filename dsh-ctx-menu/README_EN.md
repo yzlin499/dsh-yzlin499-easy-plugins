@@ -55,12 +55,15 @@ dsh plugin --profile web remove dsh-ctx-menu
 - **Official unified menu** (hard): the client service `contextMenus`. When it is missing the plugin logs one line and does
   nothing — no errors, no effect on other plugins.
 - Everything else uses DSH's own client remote services — **no host routes and no third-party plugins**:
-  `remote.workspaceFiles.stat/read` (absolute path, text), `remote.session.workspacePathApplications/openWorkspacePath`
-  (associations, launching), `sessions` (working directory) and optionally `locale`.
+  `remote:workspaceFiles.stat/read` (absolute path, text; property access `ctx.remote.workspaceFiles` is unchanged),
+  `remote:desktopFiles.applications/open` (associations and launching; since DSH `0.4.0-alpha.1` the official
+  `open-in-app` moved here, while the legacy `remote.session.workspacePathApplications/openWorkspacePath` is kept
+  only as a client fallback), `sessions` (working directory, preferring the projected `workingDirectory` and falling
+  back to `cwd`) and optionally `locale`.
 
 ## How it works
 
-1. The client half declares `inject = ['contextMenus']` and registers one `file` target contribution
+1. The client half declares `inject = ['contextMenus', 'slots', 'remote']` and registers one `file` target contribution
    (`id: dsh-ctx-menu.file`, `order: 300`). On each right-click the shell calls `resolve(target, signal)`; we return action
    descriptors and the shell owns rendering, keyboard navigation, dismissal and failure toasts.
 2. `resolve` first resolves the absolute path (`workspaceFiles.stat` → `absolutePath`, else `session cwd + relative path`),
@@ -73,14 +76,14 @@ dsh plugin --profile web remove dsh-ctx-menu
 ## Performance (why it adds no extra stall)
 
 The shell's `MenuRegistry` gives **each provider** a `resolutionTimeoutMs` budget (default **1000 ms**) and aborts a
-provider that misses it; the menu opens only after every provider settles. The official providers themselves call
-`workspaceFiles.stat` + `workspacePathApplications` on **every** right-click with no cache (OS association enumeration is
-slow on Windows), so a ~1 s stall usually means that budget got hit.
+provider that misses it; the menu opens only after every provider settles. This plugin's own path resolution,
+association enumeration (`desktopFiles.applications`, slow on Windows) and text reading can all hit RPC, so all three
+must stay off that critical path too.
 
 This plugin therefore keeps its own share off the critical path:
 
 1. **absolute-path fast path** — changed-file rows already carry an absolute path, so no `stat` RPC;
-2. **associations cached per extension for 5 minutes**, with in-flight dedupe;
+2. **associations cached per extension for 5 minutes**, with in-flight dedupe (enumeration goes through `desktopFiles.applications` once);
 3. **relative-path resolution cached for 30 s**;
 4. **350 ms hard budget** — if the enumeration is not back by then, only the copy actions are contributed; the fetch keeps
    running in the background and warms the cache, so the submenu appears on the next open.
@@ -88,12 +91,15 @@ This plugin therefore keeps its own share off the critical path:
 ## Development
 
 ```bash
-node scripts/check.mjs          # sentinel: official unified-menu contract (service name, register shape, file target, DOM bindings)
-node --test "test/*.test.mjs"   # 16 tests: registration shape, action list/order, execution effects, path and paged reading
+node scripts/check.mjs          # sentinel: reads the shipped official src/, checks unified-menu contract, desktopFiles Remote and DOM bindings
+node --test "test/*.test.mjs"   # 30 tests: registration shape, action list/order, execution effects, path/paged reading, old/new Remote fallback
 ```
 
-`scripts/check.mjs` is an **upgrade sentinel**: if DSH renames the service, changes the registration shape, or stops binding
-the `file` target to DOM rows, it fails first instead of letting the plugin die silently. The asar path is hardcoded; pass
+`scripts/check.mjs` is an **upgrade sentinel**: if DSH renames the service, changes the registration shape, drops the
+desktopFiles Remote, or starts binding context menus on changed-file / review rows, it fails first instead of letting
+the plugin die silently. Since DSH `0.4.0-alpha.1` the client `lib/client.js` is minified into very long lines, which
+made literal matching against `lib` report false alarms; v0.3.3 therefore verifies the contract against the `src/`
+sources shipped by the same official packages. The asar path is hardcoded; pass
 `--asar <path>` on another machine.
 
 ## Limitations
@@ -102,7 +108,7 @@ the `file` target to DOM rows, it fails first instead of letting the plugin die 
   plugin does nothing — use the 0.2.x line (own menu + host routes) on older builds.
 - “Copy file contents” is text-only: binary files are reported, and anything above 2 MiB is rejected (use the official
   “Save as…” for the whole file).
-- The “Open with” list comes from OS associations (`workspacePathApplications`); in a plain browser / headless environment
+- The “Open with” list comes from OS associations (`remote:desktopFiles.applications`); in a plain browser / headless environment
   the action does not appear.
 
 ## License

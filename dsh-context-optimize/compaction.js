@@ -42,7 +42,7 @@ import { join } from 'node:path'
 
 export const name = 'dsh-context-optimize-compaction'
 
-const DEFAULTS = {
+export const DEFAULTS = {
   /**
    * 自动折叠水位（占上下文窗口的比例）。
    *
@@ -56,8 +56,6 @@ const DEFAULTS = {
   retainRatio: 0.16,
   /** 输出预留之外的额外压力余量；沿用官方默认 64K。 */
   headroomTokens: 65_536,
-  /** 压完仍高于水位时的额外重试次数；沿用官方默认 1。 */
-  compactionRetries: 1,
   /** 距上次折叠至少经过多少个工具步才允许再折；0 表示不设闸门。 */
   minToolStepsBetweenFolds: 3,
   /** 巡航（写卡）用的路由；留空则跟随当前请求路由。 */
@@ -75,6 +73,26 @@ const DEFAULTS = {
   persist: true,
   /** 归档根目录；留空按 DSH_HOME 推导。 */
   spansRoot: '',
+}
+
+/**
+ * 传给官方 `BasicCompactionEngine` 的配置。
+ *
+ * DSH 0.4.0-alpha.1 起官方移除 `compactionRetries`（未知键会在实例化时抛错），
+ * 并新增 `retainTail`，默认 `false` 时 `retainRatio` 不生效、最近对话改为引用进
+ * 检查点。本插件的「保留近期原文尾部」设计依赖原始尾部，因此这里固定传
+ * `retainTail: true`，让 `retainRatio` 保持原有含义。
+ * @param {typeof DEFAULTS} [options] - 已与默认值合并后的插件配置。
+ * @returns {object} 官方 `BasicCompactionConfig`。
+ */
+export function buildBaseConfig(options = DEFAULTS) {
+  return {
+    auto: true,
+    thresholdRatio: options.thresholdRatio,
+    retainTail: true,
+    retainRatio: options.retainRatio,
+    headroomTokens: options.headroomTokens,
+  }
 }
 
 export async function apply(ctx, config = {}) {
@@ -103,13 +121,9 @@ export async function apply(ctx, config = {}) {
       // 低水位与保留策略交给官方 BasicCompactionEngine 计算：
       //   threshold = floor(min(W × thresholdRatio, W - 输出预留 - headroomTokens))
       // 1M 窗口 / 300K 输出预留时，0.25 对应 250K tok，而不是官方的 ~634K tok。
-      super(innerCtx, {
-        auto: true,
-        thresholdRatio: options.thresholdRatio,
-        retainRatio: options.retainRatio,
-        headroomTokens: options.headroomTokens,
-        compactionRetries: options.compactionRetries,
-      })
+      // 0.4.0-alpha.1 起官方不再接受 compactionRetries，且 retainTail 默认 false；
+      // buildBaseConfig 负责只传官方认可且能保住原始尾部语义的键。
+      super(innerCtx, buildBaseConfig(options))
 
       /** sessionId → 自上次折叠以来的工具步数 */
       this.toolStepsSinceFold = new Map()

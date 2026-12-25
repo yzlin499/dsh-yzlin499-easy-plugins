@@ -5,8 +5,15 @@ every plugin of the shipped `standard` preset and replaces only the **compaction
 backend**: instead of an eight-section prose summary, an earlier span of history is
 folded into a **single card** that the model can ask about, expand, and actually read back.
 
-> Status: **v0.6.2**. 0.6.2 lowers the automatic fold threshold from the official
-> default 80% to **25%**, keeping about 16% of recent history verbatim; for a 1M
+> Status: **v0.6.3**. 0.6.3 fixes compaction-backend compatibility with DSH
+> `0.4.0-alpha.1`: the official engine rejects `compactionRetries` (an unknown key
+> fails construction) and adds `retainTail` (default `false` makes `retainRatio`
+> inert). This release stops sending the old key, always passes `retainTail: true`
+> to keep the raw-tail semantics, and adds a `check:compaction` sentinel built on the
+> real official `BasicCompactionEngine`.
+>
+> 0.6.2 lowered the automatic fold threshold from the official default 80% to **25%**,
+> keeping about 16% of recent history verbatim; for a 1M
 > window with a 300K output reservation it folds around 250K tokens instead of
 > waiting past 60%. The sidebar "Context outline" shows the auto-fold threshold,
 > trigger, and tool-step gate.
@@ -46,6 +53,7 @@ Electron's `fs` can read `app.asar`):
 ```powershell
 cd dsh-context-optimize
 npm run check:preset     # resolves every preset package name and diffs row ids against the shipped standard.patch.yml
+npm run check:compaction # instantiates the real installed BasicCompactionEngine with this package's config and checks the keys/retainTail semantics
 ```
 
 > Known gap: this preset's `skill-filesystem` row does **not** set `customSkillDirs`, so
@@ -246,9 +254,8 @@ On the `context-optimize-compaction` row in `cordis.patch.yml`:
 | Field | Default | Meaning |
 |---|---|---|
 | `thresholdRatio` | `0.25` | Auto-fold pressure fraction of the context window; official default is `0.8`, this package uses 25% |
-| `retainRatio` | `0.16` | Recent verbatim tail fraction (of `W - output reservation`); official default |
+| `retainRatio` | `0.16` | Recent verbatim tail fraction (of `W - output reservation`); official default. Since 0.4 the official `retainTail` defaults to `false`, which makes this inert; this package always passes `retainTail: true` to keep the raw-tail semantics |
 | `headroomTokens` | `65536` | Extra pressure headroom beyond the output reservation; official default |
-| `compactionRetries` | `1` | Extra attempts when still above threshold; official default |
 | `minToolStepsBetweenFolds` | `3` | Tool steps required between folds; `0` disables the gate |
 | `cruiseProvider` / `cruiseModel` | `''` | Route used to write the card; empty follows the routed request |
 | `maxTokens` | `2000` | Card output cap (a card is far smaller) |
@@ -259,9 +266,18 @@ On the `context-optimize-compaction` row in `cordis.patch.yml`:
 | `spansRoot` | `''` | Archive root; empty derives it from `DSH_HOME` |
 
 Automatic folds use the official `BasicCompactionEngine` pressure path; this
-package forwards `thresholdRatio` / `retainRatio` / `headroomTokens` /
-`compactionRetries` to it. With a 1M window and a 300K output reservation the
+package forwards `thresholdRatio` / `retainRatio` / `headroomTokens` plus
+`retainTail: true` to it. With a 1M window and a 300K output reservation the
 threshold is min(1M×25%, 1M−300K−64K) = 250K tokens.
+
+Since DSH `0.4.0-alpha.1` the official engine rejects `compactionRetries`
+(an unknown key fails compaction-backend construction) and adds `retainTail`
+(when it is `false`, the default, `retainRatio` is inert and recent dialogue is
+quoted as text instead). This package no longer exposes `compactionRetries`
+and always passes `retainTail: true`. After an upgrade run
+`npm run check:compaction`: it instantiates the real installed official
+`BasicCompactionEngine` once with the package's config and verifies the keys
+and retention semantics are accepted.
 
 ## Known limits
 

@@ -101,6 +101,11 @@ Codex 用户配置与 Claude Code 的 `~/.claude.json`（用户 + local 作用�
 禁用（同一台机器上别的工作区不受影响）。判定用会话 `cwd` 归到的 workspace 根（根目录本身和
 子目录都算），所以从子目录开会话同样命中。
 
+工作区根目录的取法跟随 DSH 版本：`0.4.0-alpha.1` 起工作区存储域升到 v3、`Workspace.path`
+被移除，本插件改读工作区默认环境的 `environments.mainDirectory(defaultEnvironmentId)`；
+旧版 DSH 仍回退到 `Workspace.path`。两套形状都有回归测试，环境记录缺失时不会把
+`undefined` 当成目录。
+
 **默认关闭**（插件详情页配置区里的两栏）有两个维度：
 
 - **默认关闭的服务器**：勾选后该服务器的全部工具在所有工作区**默认**对模型不可见。

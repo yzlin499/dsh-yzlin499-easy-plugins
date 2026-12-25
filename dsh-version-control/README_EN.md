@@ -17,7 +17,7 @@ SVN has no Git staging index, so the SVN view does not invent staged/unstaged st
 
 ## Installation
 
-Requires DSH `0.1.5-rc.1` or newer, the official `ui-sidebar-right` package, and the `git` and/or `svn` command-line client available on the system.
+Requires a DSH that ships the official `ui-sidebar-right` (`0.1.5-rc.1` or newer; adapted to `0.4.0-alpha.1`), plus the `git` and/or `svn` command-line client available on the system.
 
 Install directly from GitHub without cloning the repository:
 
@@ -42,7 +42,7 @@ Authentication uses the existing local Git / SVN credentials, configuration, and
 
 ## How it works
 
-The Host half runs the Git / SVN CLI for the session cwd, normalizes repository details, changes, history, and diffs, and exposes same-origin JSON routes under `/version-control/api/*`. Mutations use per-repository serialization, explicit confirmation, timeouts, and output limits.
+The Host half runs the Git / SVN CLI for the session cwd, normalizes repository details, changes, history, and diffs, and exposes same-origin JSON routes under `/version-control/api/*`. Mutations use per-repository serialization, explicit confirmation, timeouts, and output limits. Since DSH `0.4.0-alpha.1`, `trustedHosts` is read from `webStartup` (with a `webRuntime` fallback for older releases). `svnExecutable` is persisted in `<DSH_HOME>/version-control.json` (default `~/.dsh/version-control.json`); a non-empty legacy `settings.register` value is migrated once on first start (the new `settings` service has no `register`).
 
 The Client half uses the public extension contract of official `ui-sidebar-right`:
 
@@ -50,7 +50,7 @@ The Client half uses the public extension contract of official `ui-sidebar-right
 - `sidebar.right.pane.tab` keyed slots register the page bodies
 - `tab.actions.openTab` opens diff pages
 - `tab.actions.openResource` opens official file-resource pages
-- `settings.plugin.item` registers the SVN executable settings card
+- `plugins.bundle.config` registers the SVN executable settings card
 
 The Git backend uses `git status --porcelain=v1 --branch`, `git diff HEAD`, `git log`, `git add`, `git restore`, `git commit`, `git pull --ff-only`, and `git push`. The SVN backend keeps XML output, working-copy boundary checks, and WSL path translation.
 

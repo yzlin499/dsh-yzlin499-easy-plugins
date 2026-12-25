@@ -15,13 +15,13 @@
 
 | 目录 / 包名 | 版本 | 一句话 | 有 Client 半侧 | 有测试 |
 |---|---|---|---|---|
-| `dsh-mcp-compat` | 0.15.0 | 读取标准 MCP 配置（**仅项目级**：`.mcp.json` / `opencode.json` / `.cursor/mcp.json` / `.codex/config.toml`；用户级交给官方 Connectors 页），挂载为 dsh-mcp-client 实例；按工作区门控工具（右键工作区 → MCP 工具…，同时管系统侧挂载的 MCP 服务器与插件追加的工具；DSH 自带内置工具不列出、始终启用），设置卡片可设「默认关闭」（按服务器 / 按插件工具），右侧栏「MCP 管理」面板可临时注入 / 手动调用 | 是 | 是 |
-| `dsh-version-control` | 0.4.1 | 接入官方 `ui-sidebar-right` 的 Git / SVN 版本控制面板 | 是 | 是 |
-| `dsh-ctx-menu` | 0.3.2 | 向 DSH 官方统一右键（`ctx.contextMenus`）贡献官方缺的动作：打开方式子菜单 / 复制相对路径 / 复制文件内容 | 是 | 是 + 静态自检 |
+| `dsh-mcp-compat` | 0.15.1 | 读取标准 MCP 配置（**仅项目级**：`.mcp.json` / `opencode.json` / `.cursor/mcp.json` / `.codex/config.toml`；用户级交给官方 Connectors 页），挂载为 dsh-mcp-client 实例；按工作区门控工具（右键工作区 → MCP 工具…，同时管系统侧挂载的 MCP 服务器与插件追加的工具；DSH 自带内置工具不列出、始终启用），设置卡片可设「默认关闭」（按服务器 / 按插件工具），右侧栏「MCP 管理」面板可临时注入 / 手动调用。DSH 0.4 起工作区目录从默认环境 `environments.mainDirectory(defaultEnvironmentId)` 读取（旧版回退 `Workspace.path`） | 是 | 是 |
+| `dsh-version-control` | 0.4.2 | 接入官方 `ui-sidebar-right` 的 Git / SVN 版本控制面板；trustedHosts 读 `webStartup`（旧版回退 `webRuntime`），`svnExecutable` 独立持久化到 `<DSH_HOME>/version-control.json`（旧版 settings 值一次性迁移） | 是 | 是 |
+| `dsh-ctx-menu` | 0.3.3 | 向 DSH 官方统一右键（`ctx.contextMenus`）贡献官方缺的动作：打开方式子菜单 / 复制相对路径 / 复制文件内容；打开方式走 `remote:desktopFiles`（旧版 `remote.session` 回退） | 是 | 是 + 静态自检 |
 | `dsh-win-notify` | 0.2.1 | Windows 原生吐司通知（权限申请 / 提问 / 运行结束）+ 设置卡片 + 打开配置文件 | 是 | 是 |
 | `dsh-recent-tps` | 0.1.2 | 会话统计面板加一行「最近 30 秒速度」（同 id 顶替官方 `activity` 读数） | 是 | 是 |
 | `dsh-trajectory-edit` | 0.1.1（维护中） | 轨迹面板右键：编辑 / 自动清理某条记录（帧级日志手术，备份 + 复读校验 + 回滚） | 是 | 是 |
-| `dsh-context-optimize` | 0.6.2 | 「上下文优化」会话模式（preset，继承官方 `standard`）：压缩后端换成卡片折叠 + 折叠准入，**默认 25% 水位自动折叠、保留近期约 16% 原文**（官方默认 80%，对 1M 窗口实际约 63% 才折）；主 agent 得到 `fold_context` / `ask_folded` / `expand_folded` 三个工具（归档 = 内存 + `storages/context-optimize/spans` 磁盘索引，按 `exec.agent` 隔离，`render` 把原文真的交给模型）；卡片 v2 带「结论 + 逐字证据 + 真 token 预算」；约束账本挂在系统提示词里且永不自动作废；`/fold-tree` 主动折叠并派新 agent 诊断整棵折叠树；侧边栏一页「上下文大纲」（先判断当前模式，非优化模式只显示模式名；显示自动折叠水位、触发来源与步数闸门；数据来自 Host 的 `/context-optimize/outline`，重启后从磁盘归档索引恢复）。**preset 必须逐行跟上官方 `standard.patch.yml`**，`npm run check:preset` 是哨兵 | 是 | 是 |
+| `dsh-context-optimize` | 0.6.3 | 「上下文优化」会话模式（preset，继承官方 `standard`）：压缩后端换成卡片折叠 + 折叠准入，**默认 25% 水位自动折叠、保留近期约 16% 原文**（官方默认 80%，对 1M 窗口实际约 63% 才折）；主 agent 得到 `fold_context` / `ask_folded` / `expand_folded` 三个工具（归档 = 内存 + `storages/context-optimize/spans` 磁盘索引，按 `exec.agent` 隔离，`render` 把原文真的交给模型）；卡片 v2 带「结论 + 逐字证据 + 真 token 预算」；约束账本挂在系统提示词里且永不自动作废；`/fold-tree` 主动折叠并派新 agent 诊断整棵折叠树；侧边栏一页「上下文大纲」（先判断当前模式，非优化模式只显示模式名；显示自动折叠水位、触发来源与步数闸门；数据来自 Host 的 `/context-optimize/outline`，重启后从磁盘归档索引恢复）。**preset 必须逐行跟上官方 `standard.patch.yml`**，`npm run check:preset` 是哨兵；**0.4 起固定 `retainTail: true`、不再传 `compactionRetries`**，`npm run check:compaction` 用真实官方引擎实例化做契约哨兵 | 是 | 是 |
 | `dsh-ide-context` | 0.1.1 | IDE 上下文注入：`agent/pre-step` 里看本步认领的用户消息（`payload.messages`），用当前 agent 可见的 `*__execute_tool` 路由工具取 IDE 位置，`signature` 变了才追加一行 `form: snapshot` 的 user 消息（`用户此刻在 IDE 状态:<相对路径>:<行>:<列>`，有选区是 `…:621:2-630:7`）；工作区没有该路由工具、IDE 报的项目与会话 cwd 对不上、或调用失败都跳过。配置走 `<DSH_HOME>/ide-context.json`（不用 `ctx.settings.register`，DSH 0.2.x 没有） | 否（Host 侧工具） | 是 |
 
 ### IDE 侧插件（JetBrains，不是 DSH 包）
@@ -124,8 +124,9 @@ Get-ChildItem -Directory -Filter 'dsh-*' | ForEach-Object { Push-Location $_; np
 验证流程：安装 → **重启 DSH Web** → 观察插件是否出现 / 生效。
 `dsh plugin` 底层 = pnpm 装到 `~/.dsh/profiles/<profile>/` + 自动写入挂载清单。
 
-`dsh-ctx-menu/scripts/check.mjs` 是**面向 DSH 版本升级的哨兵**：它按字节读官方 `app.asar`，
-断言插件依赖的非公开锚点仍然存在，DSH 升级后先失败、而不是让插件静默失效。
+`dsh-ctx-menu/scripts/check.mjs` 是**面向 DSH 版本升级的哨兵**：它读官方 `app.asar`，
+从同版本官方包的 `src/` 源码断言插件依赖的非公开锚点仍然存在（0.4 起客户端 `lib/client.js` 被压缩，
+按字节匹配 lib 字面量会误报），DSH 升级后先失败、而不是让插件静默失效。
 默认 asar 路径写死在脚本里，换机器 / 换安装位置时用 `--asar <路径>` 指定。
 
 ## 代码约定

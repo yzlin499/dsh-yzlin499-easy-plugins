@@ -4,7 +4,12 @@
 `standard` 模式的全部插件，只把**压缩后端**换掉——历史不再被压成一段
 官方八段摘要，而是折成**一页卡片**，卡片可以问、可以展开，原文取回得到。
 
-> 状态：**v0.6.2**。0.6.2 把自动折叠水位从官方默认 80% 降到 **25%**，
+> 状态：**v0.6.3**。0.6.3 修复 DSH `0.4.0-alpha.1` 的压缩后端兼容：官方移除了
+> `compactionRetries`（未知键会让引擎实例化抛错），并新增 `retainTail`（默认 `false`
+> 会让 `retainRatio` 失效）。本版不再传旧键、固定 `retainTail: true` 保住原始尾部语义，
+> 并新增基于真实官方 `BasicCompactionEngine` 的 `check:compaction` 哨兵。
+>
+> 0.6.2 把自动折叠水位从官方默认 80% 降到 **25%**，
 > 保留近期约 16% 原文；对 1M 窗口 + 300K 输出预留，约 250K tok 就折，
 > 不再等到 60%+。侧边栏「上下文大纲」会显示自动折叠水位、触发来源和步数闸门。
 >
@@ -38,6 +43,7 @@ DSH 把某个包改名 / 删除后，这一行就成了死引用，而失败方�
 ```powershell
 cd dsh-context-optimize
 npm run check:preset     # 逐条解析 preset 插件名 + 与官方 standard.patch.yml 对照行 id
+npm run check:compaction # 用当前安装的真实官方 BasicCompactionEngine 实例化，核对配置键与 retainTail 语义
 ```
 
 > 已知差异：本 preset 的 `skill-filesystem` **没有**配 `customSkillDirs`，
@@ -229,9 +235,8 @@ agent/pre-step ──> 压力检查（本包默认 W×0.25，保留近期 16%）
 | 字段 | 默认 | 含义 |
 |---|---|---|
 | `thresholdRatio` | `0.25` | 自动折叠水位（占上下文窗口比例）；官方默认 `0.8`，本包默认 25% |
-| `retainRatio` | `0.16` | 近期逐字保留比例（相对 `W - 输出预留`）；沿用官方默认 |
+| `retainRatio` | `0.16` | 近期逐字保留比例（相对 `W - 输出预留`）；沿用官方默认。0.4 起官方 `retainTail` 默认 `false` 会让它失效，本插件固定传 `retainTail: true` 保持原始尾部语义 |
 | `headroomTokens` | `65536` | 输出预留之外的额外压力余量；沿用官方默认 |
-| `compactionRetries` | `1` | 压完仍高于水位时的额外重试次数；沿用官方默认 |
 | `minToolStepsBetweenFolds` | `3` | 距上次折叠至少多少个工具步才允许再折；`0` 关闭闸门 |
 | `cruiseProvider` / `cruiseModel` | `''` | 写卡用的路由；留空跟随当前请求路由 |
 | `maxTokens` | `2000` | 卡片输出上限（卡片本身应远小于它） |
@@ -241,9 +246,15 @@ agent/pre-step ──> 压力检查（本包默认 W×0.25，保留近期 16%）
 | `persist` | `true` | 是否写磁盘归档；`false` 只留进程内存（测试用） |
 | `spansRoot` | `''` | 归档根目录；留空按 `DSH_HOME` 推导 |
 
-自动折叠走官方 `BasicCompactionEngine` 的 pressure 路径；本包只是把
-`thresholdRatio` / `retainRatio` / `headroomTokens` / `compactionRetries`
-原样传给官方引擎。1M 窗口、300K 输出预留时，阈值 = min(1M×25%, 1M−300K−64K) = 250K tok。
+自动折叠走官方 `BasicCompactionEngine` 的 pressure 路径；本包把
+`thresholdRatio` / `retainRatio` / `headroomTokens` 与 `retainTail: true` 传给官方引擎。
+1M 窗口、300K 输出预留时，阈值 = min(1M×25%, 1M−300K−64K) = 250K tok。
+
+DSH `0.4.0-alpha.1` 起官方移除了 `compactionRetries`（未知键会让压缩后端实例化失败），
+并新增 `retainTail`（默认 `false` 时 `retainRatio` 不生效、近期对话改为引用文本）。
+本包不再暴露 `compactionRetries`，并固定 `retainTail: true`。升级后请运行
+`npm run check:compaction`：它会用当前安装的真实官方 `BasicCompactionEngine` 实例化一次，
+确认配置键与保留语义仍被接受。
 
 ## 已知限制
 

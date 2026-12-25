@@ -52,13 +52,15 @@ dsh plugin --profile web remove dsh-ctx-menu
 - **官方统一右键**（硬依赖）：客户端服务 `contextMenus`。服务缺失时本插件直接不做事并打一行日志
   （不会报错、不会影响其它插件）。
 - 其余能力全部走 DSH 自带客户端远程服务，**没有宿主路由、没有第三方插件依赖**：
-  `remote.workspaceFiles.stat/read`（绝对路径、正文）、
-  `remote.session.workspacePathApplications/openWorkspacePath`（关联应用、启动）、
-  `sessions`（会话工作目录）、`locale`（中英文案，可选）。
+  `remote:workspaceFiles.stat/read`（绝对路径、正文；属性访问 `ctx.remote.workspaceFiles` 不变）、
+  `remote:desktopFiles.applications/open`（关联应用、启动；DSH `0.4.0-alpha.1` 起官方
+  `open-in-app` 已迁到这里，旧版 `remote.session.workspacePathApplications/openWorkspacePath`
+  由客户端自动回退）、`sessions`（会话工作目录，优先投影 `workingDirectory`、回退 `cwd`）、
+  `locale`（中英文案，可选）。
 
 ## 工作原理
 
-1. 客户端半侧 `inject = ['contextMenus']`，在 `apply` 里注册一个 `file` 目标的贡献
+1. 客户端半侧 `inject = ['contextMenus', 'slots', 'remote']`，在 `apply` 里注册一个 `file` 目标的贡献
    （`id: dsh-ctx-menu.file`、`order: 300`）。官方在每次右键时调用 `resolve(target, signal)`，
    我们按需返回动作描述符，官方负责渲染、键盘导航、关闭与错误提示。
 2. `resolve` 里先取绝对路径（`workspaceFiles.stat` → `absolutePath`，失败则 `会话 cwd + 相对路径`），
@@ -70,14 +72,14 @@ dsh plugin --profile web remove dsh-ctx-menu
 ## 性能（为什么不再额外卡顿）
 
 官方 `MenuRegistry` 给**每个 provider** 的 `resolve` 只有 `resolutionTimeoutMs`（默认 **1000ms**）预算，
-超时就中止该 provider；而菜单要等所有 provider 结束后才弹出。官方自己每次右键都会
-`workspaceFiles.stat` + `workspacePathApplications`（**无缓存**，Windows 上枚举关联应用较慢），
-所以「卡约 1 秒」通常是撞这个上限。
+超时就中止该 provider；而菜单要等所有 provider 结束后才弹出。本插件自己的路径解析、
+关联应用枚举（`desktopFiles.applications`，Windows 上枚举较慢）和正文读取都可能走 RPC，
+所以必须把这三类调用也挡在预算之外。
 
 本插件因此对自己的那部分做了四件事，**绝不叠加到官方预算上**：
 
 1. **绝对路径直通**：改动文件行给的已是绝对路径 → 不再发 `stat` RPC；
-2. **关联应用按扩展名缓存 5 分钟** + 同扩展名并发去重（官方是每次重查，我们不重复付）；
+2. **关联应用按扩展名缓存 5 分钟** + 同扩展名并发去重（枚举走 `desktopFiles.applications`，只做一次）；
 3. **相对路径解析缓存 30 秒**；
 4. **350ms 硬预算**：枚举没在预算内回来就先只给「复制相对路径 / 复制文件内容」，
    后台继续跑并写缓存 → 下一次右键子菜单直接出现。
@@ -85,12 +87,14 @@ dsh plugin --profile web remove dsh-ctx-menu
 ## 开发
 
 ```bash
-node scripts/check.mjs          # 静态自检：断言官方统一右键契约仍在（服务名/注册形状/file 目标/DOM 绑定）
-node --test "test/*.test.mjs"   # 16 项单测：贡献注册形状、动作清单与排序、执行效果、路径与分页读取
+node scripts/check.mjs          # 静态自检：读官方随包 src/ 源码，断言统一右键契约、desktopFiles Remote 与官方绑定现状
+node --test "test/*.test.mjs"   # 30 项单测：贡献注册形状、动作清单与排序、执行效果、路径与分页读取、新旧 Remote 回退
 ```
 
 `scripts/check.mjs` 是**面向 DSH 升级的哨兵**：官方一旦改动统一右键契约（服务改名、注册形状变化、
-不再给 file 目标绑定 DOM），它会先失败，而不是让插件静默失效。默认 asar 路径写死在脚本里，
+不再提供 desktopFiles Remote、或给改动文件行/review 行补绑右键），它会先失败，而不是让插件静默失效。
+DSH `0.4.0-alpha.1` 起客户端 `lib/client.js` 被压成超长单行，按字节匹配 lib 字面量会误报，
+所以 v0.3.3 改读同版本官方包随附的 `src/` 源码来验证契约。默认 asar 路径写死在脚本里，
 换机器/换安装位置时用 `--asar <路径>` 指定。
 
 ## 已知限制
@@ -98,7 +102,7 @@ node --test "test/*.test.mjs"   # 16 项单测：贡献注册形状、动作清�
 - **需要含官方统一右键的 DSH 版本**（`dsh-client-ui-context-menu` 存在）。更老版本没有 `contextMenus`
   服务时插件不做事——此时请用本插件的 0.2.x（自绘菜单 + 宿主路由）版本。
 - 「复制文件内容」按文本处理：二进制文件会提示；超过 2 MiB 会提示太大（整份文件请用官方的「另存为…」）。
-- 「打开方式」列表来自系统关联（`workspacePathApplications`），纯浏览器/无桌面环境下该动作不出现。
+- 「打开方式」列表来自系统关联（`remote:desktopFiles.applications`），纯浏览器/无桌面环境下该动作不出现。
 
 ## License
 

@@ -15,8 +15,10 @@
 //   `contextMenus.open(target, { x, y })` —— 菜单渲染、键盘导航、关闭、失败提示依旧全由官方负责。
 //   官方已绑的位置（presented 卡、正文 chip、文件树、工具卡…）一律**不插手**。
 //
-// 依赖：客户端服务 contextMenus（硬）、slots（会话 id 探针）；
-// 其余能力走 DSH 自带客户端远程服务（remote.session / remote.workspaceFiles / sessions / locale）。
+// 依赖：客户端服务 contextMenus（硬）、slots（会话 id 探针）、remote（远程命名空间容器）；
+// 其余能力走 DSH 自带客户端远程服务：0.4 起关联应用/启动走 remote:desktopFiles 的
+// applications/open，路径与正文走 remote:workspaceFiles 的 stat/read；旧版
+// remote.session 的两个方法只保留为回退（0.4.0-alpha.1 已移除它们）。
 
 window.__ModuleLoader__.load({
   id: 'dsh-ctx-menu',
@@ -25,7 +27,7 @@ window.__ModuleLoader__.load({
 
     const NS = 'dsh-ctx-menu'
     const log = (...args) => console.log('[dsh-ctx-menu]', ...args)
-    const VERSION = '0.3.2'
+    const VERSION = '0.3.3'
 
     const DICT = {
       zh: {
@@ -80,6 +82,22 @@ window.__ModuleLoader__.load({
       }
     }
 
+    /**
+     * 取一个 remote 命名空间：优先走 ctx.remote 属性，其次 0.4 的冒号关联键，
+     * 最后保留旧版点号键。ctx 上没声明 inject 时属性可能不存在，所以都要兜底。
+     */
+    function remoteNamespaceOf(ctx, name) {
+      try {
+        const direct = ctx.remote && ctx.remote[name]
+        if (direct !== undefined && direct !== null) return direct
+      } catch {}
+      for (const key of [`remote:${name}`, `remote.${name}`]) {
+        const namespace = serviceOf(ctx, key)
+        if (namespace !== undefined && namespace !== null) return namespace
+      }
+      return undefined
+    }
+
     /** 归一成原生分隔符（官方路径可能是混用的 `I:\a\b/Source/x.h`）。 */
     function normalizeToNative(value) {
       const text = String(value ?? '').trim()
@@ -106,12 +124,14 @@ window.__ModuleLoader__.load({
     function sessionCwd(ctx, sessionId) {
       const sessions = serviceOf(ctx, 'sessions')
       const entry = sessions?.list?.getSnapshot?.()?.byId?.[sessionId]
+      const projected = entry?.projectionValues?.workingDirectory
+      if (typeof projected === 'string' && projected.trim() !== '') return projected
       const cwd = entry?.cwd
       return typeof cwd === 'string' && cwd.trim() !== '' ? cwd : null
     }
 
     async function absolutePathOf(ctx, sessionId, path, signal) {
-      const files = serviceOf(ctx, 'remote.workspaceFiles')
+      const files = remoteNamespaceOf(ctx, 'workspaceFiles')
       if (files !== undefined && typeof files.stat === 'function') {
         try {
           const result = await files.stat(sessionId, path, signal)
@@ -130,15 +150,33 @@ window.__ModuleLoader__.load({
       return normalizeToNative(cwd.replace(/[\\/]+$/, '') + separator + relative.replace(/^[\\/]+/, ''))
     }
 
+    function normalizeApps(value) {
+      if (Array.isArray(value) === false) return []
+      return value
+        .filter((app) => app !== null && typeof app?.id === 'string' && typeof app?.name === 'string')
+        .map((app) => ({ id: app.id, name: app.name, default: app.default === true, icon: typeof app.icon === 'string' ? app.icon : null }))
+    }
+
     async function appsOf(ctx, absolutePath, signal) {
-      const remoteSession = serviceOf(ctx, 'remote.session')
+      // DSH 0.4.0-alpha.1：open-in-app 已迁到 remote.desktopFiles。
+      const desktopFiles = remoteNamespaceOf(ctx, 'desktopFiles')
+      if (desktopFiles !== undefined && typeof desktopFiles.applications === 'function') {
+        try {
+          const result = await desktopFiles.applications({ path: absolutePath }, signal)
+          if (result?.ok !== true) return []
+          return normalizeApps(result.value)
+        } catch (error) {
+          log('desktopFiles.applications failed:', error?.message ?? error)
+          return []
+        }
+      }
+      // 旧版 DSH（<=0.3.x）回退：0.4 已移除 remote.session.workspacePathApplications。
+      const remoteSession = remoteNamespaceOf(ctx, 'session')
       if (remoteSession === undefined || typeof remoteSession.workspacePathApplications !== 'function') return []
       try {
         const result = await remoteSession.workspacePathApplications({ path: absolutePath }, signal)
-        if (result?.ok !== true || Array.isArray(result.value) === false) return []
-        return result.value
-          .filter((app) => app !== null && typeof app?.id === 'string' && typeof app?.name === 'string')
-          .map((app) => ({ id: app.id, name: app.name, default: app.default === true, icon: typeof app.icon === 'string' ? app.icon : null }))
+        if (result?.ok !== true) return []
+        return normalizeApps(result.value)
       } catch (error) {
         log('workspacePathApplications failed:', error?.message ?? error)
         return []
@@ -146,7 +184,14 @@ window.__ModuleLoader__.load({
     }
 
     async function openWithApp(ctx, absolutePath, application) {
-      const remoteSession = serviceOf(ctx, 'remote.session')
+      const desktopFiles = remoteNamespaceOf(ctx, 'desktopFiles')
+      if (desktopFiles !== undefined && typeof desktopFiles.open === 'function') {
+        const result = await desktopFiles.open({ path: absolutePath, application })
+        if (result?.ok !== true) throw new Error('open with application failed')
+        return
+      }
+      // 旧版回退：0.4 已移除 remote.session.openWorkspacePath。
+      const remoteSession = remoteNamespaceOf(ctx, 'session')
       if (remoteSession === undefined || typeof remoteSession.openWorkspacePath !== 'function') return
       const result = await remoteSession.openWorkspacePath({ path: absolutePath, application })
       if (result?.ok !== true) throw new Error('open with application failed')
@@ -163,7 +208,7 @@ window.__ModuleLoader__.load({
     }
 
     async function readText(ctx, sessionId, path, signal) {
-      const files = serviceOf(ctx, 'remote.workspaceFiles')
+      const files = remoteNamespaceOf(ctx, 'workspaceFiles')
       if (files === undefined || typeof files.read !== 'function') return { ok: false, code: 'host/unsupported' }
       const chunks = []
       let offset = 1
@@ -184,8 +229,8 @@ window.__ModuleLoader__.load({
 
     // ── 性能层：缓存 + 硬预算 ─────────────────────────────────────────────
     // 背景：官方 MenuRegistry 给每个 provider 的 resolve 只有 timeoutMs（默认 1000ms）预算，
-    // 超时即中止该 provider 并提示失败。官方自己的 open-in-app 每次右键都要
-    // stat + workspacePathApplications（无缓存），已经吃掉大半预算；我们不能再加压。
+    // 超时即中止该 provider 并提示失败。本插件自己的路径解析、关联应用枚举与正文读取都
+    // 可能走 RPC；加缓存和硬预算，保证不把这份 resolve 预算吃掉。
     const appCache = new Map() // ext → { at, apps }
     const appInflight = new Map() // ext → Promise<apps>
     const pathCache = new Map() // sessionId|path → { at, value }
@@ -297,8 +342,9 @@ window.__ModuleLoader__.load({
 
     // ── 插件体 ───────────────────────────────────────────────────────────
 
-    // contextMenus：没有官方统一右键时本插件没有意义；slots：用来拿会话 id。
-    const inject = ['contextMenus', 'slots']
+    // contextMenus：没有官方统一右键时本插件没有意义；slots：用来拿会话 id；
+    // remote：ctx.remote.desktopFiles / workspaceFiles 的容器服务（旧版也有）。
+    const inject = ['contextMenus', 'slots', 'remote']
 
     function apply(ctx) {
       const menus = serviceOf(ctx, 'contextMenus')
@@ -473,6 +519,7 @@ window.__ModuleLoader__.load({
       readText,
       pathOfUnboundTarget,
       serviceOf,
+      remoteNamespaceOf,
       extOfPath,
       within,
       appsCached,

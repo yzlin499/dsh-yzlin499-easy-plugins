@@ -17,7 +17,7 @@ SVN 没有 Git 的 staging index，因此 SVN 页面不会伪造“已暂存/未
 
 ## 安装
 
-需要 DSH `0.1.5-rc.1` 或更高版本，以及系统中的 `git` 或 `svn` 命令行客户端。插件使用官方 `ui-sidebar-right`，不依赖 `dsh-better-sidebar`。
+需要带官方 `ui-sidebar-right` 的 DSH（`0.1.5-rc.1` 起；已适配 `0.4.0-alpha.1`），以及系统中的 `git` 或 `svn` 命令行客户端。插件使用官方 `ui-sidebar-right`，不依赖 `dsh-better-sidebar`。
 
 无需克隆本仓库，直接执行：
 
@@ -42,7 +42,7 @@ dsh plugin --profile web add "github:yzlin499/dsh-yzlin499-easy-plugins#path:/ds
 
 ## 工作原理
 
-Host 半侧通过会话 cwd 调用 Git / SVN CLI，统一输出仓库信息、变更、历史和 diff 数据，并通过 `/version-control/api/*` 提供同源 JSON 路由。写操作使用按仓库串行锁、确认参数、超时和输出大小限制。
+Host 半侧通过会话 cwd 调用 Git / SVN CLI，统一输出仓库信息、变更、历史和 diff 数据，并通过 `/version-control/api/*` 提供同源 JSON 路由。写操作使用按仓库串行锁、确认参数、超时和输出大小限制。`trustedHosts` 在 DSH `0.4.0-alpha.1` 起从 `webStartup` 读取（旧版回退 `webRuntime`）。`svnExecutable` 持久化在 `<DSH_HOME>/version-control.json`（默认 `~/.dsh/version-control.json`）；旧版 `settings.register` 里若已有非空值，首次启动会迁移过来（新版 `settings` 服务没有 `register`）。
 
 Client 半侧使用官方 `ui-sidebar-right` 的公开扩展契约：
 
@@ -50,7 +50,7 @@ Client 半侧使用官方 `ui-sidebar-right` 的公开扩展契约：
 - `sidebar.right.pane.tab` keyed slot 注册页面主体
 - `tab.actions.openTab` 打开差异页面
 - `tab.actions.openResource` 打开官方文件资源页面
-- `settings.plugin.item` 注册 SVN 可执行文件设置卡片
+- `plugins.bundle.config` 注册 SVN 可执行文件设置卡片
 
 Git 后端使用 `git status --porcelain=v1 --branch`、`git diff HEAD`、`git log`、`git add`、`git restore`、`git commit`、`git pull --ff-only` 和 `git push`。SVN 后端继续使用 XML 输出、工作副本边界校验和 WSL 路径转换。
 

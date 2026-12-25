@@ -2,9 +2,14 @@
 // dsh-ctx-menu 静态自检
 //
 // v0.3.0 起本插件**只向官方统一右键贡献动作**（`ctx.contextMenus.register`），
-// 不再自绘菜单、不再劫持 DOM 右键。因此自检对象从「DOM 锚点」改为两类：
-//   1. asarExpect —— 官方统一右键的契约仍在（服务名 / 注册形状 / file 目标 / DOM 绑定）
-//   2. selfCheck  —— 本插件自己的设计前提（不装捕获期右键监听、确实贡献到 file 目标）
+// 不再自绘菜单、不再劫持 DOM 右键。自检对象：
+//   1. asarExpect        —— 官方契约仍在（服务名 / 注册形状 / desktopFiles Remote / 源码里仍保留的绑定形态）
+//   2. asarMustNotContain —— 官方仍未给改动文件卡 / review 行绑定右键（桥接仍然必要）
+//   3. selfCheck         —— 本插件自己的设计前提（确实贡献到 file 目标、已迁到新 Remote）
+//
+// v0.3.3：DSH 0.4.0-alpha.1 把客户端 lib/client.js 压成超长单行并用模板字符串，
+// 按字节匹配 lib 字面量会大面积误报/空过；因此锚点改读官方随包发布的 src/ 源码
+// （与 lib 同包同版本，且 sourcemap 风格的结构可读）。
 //
 // 做法：直接按字节读 app.asar（无需解包）。
 // asar 头格式：u32@4 = headerSize，u32@12 = jsonSize，
@@ -92,28 +97,20 @@ for (const expectation of contract.asarExpect ?? []) {
   )
 }
 
-// 1b) 窗口检查：官方某个标记附近**不得**出现某些字面量（用于判断官方是否补绑）
-for (const windowCheck of contract.asarWindow ?? []) {
-  const text = asar.read(windowCheck.file)
+// 1b) 官方某个源码文件里**不得**出现某些字面量（用于判断官方是否已补绑）
+for (const absentCheck of contract.asarMustNotContain ?? []) {
+  const text = asar.read(absentCheck.file)
   if (text === null) {
-    record(windowCheck.id, false, `读不到官方文件：${windowCheck.file}`)
+    record(absentCheck.id, false, `读不到官方文件：${absentCheck.file}`)
     continue
   }
-  const markerIndex = text.indexOf(windowCheck.marker)
-  if (markerIndex === -1) {
-    record(windowCheck.id, false, `找不到标记 ${windowCheck.marker} @ ${windowCheck.file}`)
-    continue
-  }
-  const from = Math.max(0, markerIndex - (windowCheck.extendsBefore ?? 0))
-  const to = markerIndex + (windowCheck.extendsAfter ?? 0)
-  const slice = text.slice(from, to)
-  const offenders = (windowCheck.mustNotContain ?? []).filter((literal) => slice.includes(literal))
+  const offenders = (absentCheck.mustNotContain ?? []).filter((literal) => text.includes(literal))
   record(
-    windowCheck.id,
+    absentCheck.id,
     offenders.length === 0,
     offenders.length === 0
-      ? `${windowCheck.marker} 附近仍未出现 ${JSON.stringify(windowCheck.mustNotContain)}（桥接仍然必要）`
-      : `${windowCheck.marker} 附近出现了 ${JSON.stringify(offenders)} —— 官方可能已补绑，桥接可以删除`,
+      ? `${absentCheck.file.split('@deepseek-ai/')[1] ?? absentCheck.file} 未出现 ${JSON.stringify(absentCheck.mustNotContain)}（官方仍未绑定，桥接仍然必要）`
+      : `${absentCheck.file.split('@deepseek-ai/')[1] ?? absentCheck.file} 出现了 ${JSON.stringify(offenders)} —— 官方可能已补绑，桥接可以删除`,
   )
 }
 asar.close()

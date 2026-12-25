@@ -1,13 +1,65 @@
 import * as svn from './svn.js'
 import * as git from './git.js'
+import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs'
+import { homedir } from 'node:os'
+import { dirname, join } from 'node:path'
 
 export const name = 'dsh-version-control'
-export const inject = ['webServer', 'sessions', 'webRuntime', 'settings', 'loader']
+// 0.4.0-alpha.1 起官方不再提供 webRuntime（trustedHosts 移到 webStartup）；
+// settings 仅用于旧版配置迁移（新版只有 describe/update/replace/mutate，没有 register），
+// 所以两者都不作为硬依赖，由函数内部按需探测。
+export const inject = ['webServer', 'sessions']
 
 const API_PREFIX = '/version-control/api'
 const CONFIG_PREFIX = '/version-control/config'
 const MAX_BODY_BYTES = 1024 * 1024
 const NS = 'dsh-version-control'
+
+/**
+ * 当前 Host 的 trustedHosts：0.4 起读 webStartup，旧版回退 webRuntime。
+ * 两者都缺失/异常时返回空数组（仅 loopback 受信，保持安全的默认行为）。
+ * @param {object} ctx - Host 插件上下文。
+ * @returns {string[]} trusted host authorities。
+ */
+export function trustedHostsOf(ctx) {
+  for (const name of ['webStartup', 'webRuntime']) {
+    try {
+      const service = ctx.get?.(name)
+      if (Array.isArray(service?.trustedHosts)) return service.trustedHosts
+    } catch {
+      // 服务不存在或不可读时尝试下一个。
+    }
+  }
+  return []
+}
+
+/** `<DSH_HOME>/version-control.json`（默认 `~/.dsh/version-control.json`）。 */
+function configFile() {
+  return join(process.env.DSH_HOME || join(homedir(), '.dsh'), 'version-control.json')
+}
+
+/** 读取独立持久化的配置；文件不存在/损坏时回退默认值。 */
+export function readPersistedConfig() {
+  try {
+    const raw = JSON.parse(readFileSync(configFile(), 'utf8'))
+    return { svnExecutable: typeof raw?.svnExecutable === 'string' ? raw.svnExecutable.trim() : '' }
+  } catch (error) {
+    if (error?.code !== 'ENOENT') {
+      console.log('[dsh-version-control] 读取配置失败，使用默认值:', String(error?.message ?? error))
+    }
+    return { svnExecutable: '' }
+  }
+}
+
+/** 原子写入独立配置文件（tmp + rename）；失败时抛出由调用方决定如何提示。 */
+export function writePersistedConfig(config) {
+  const file = configFile()
+  const svnExecutable = typeof config?.svnExecutable === 'string' ? config.svnExecutable.trim() : ''
+  mkdirSync(dirname(file), { recursive: true })
+  const tmp = `${file}.tmp`
+  writeFileSync(tmp, JSON.stringify({ version: 1, svnExecutable }, null, 2), 'utf8')
+  renameSync(tmp, file)
+}
 
 class ApiError extends Error {
   constructor(message, code = 'bad-request', status = 400) {
@@ -219,32 +271,36 @@ export async function apply(ctx) {
   const runtime = { signal: controller.signal, locks: new Map() }
   ctx.effect(() => () => controller.abort(), 'dsh-version-control: cancel active version-control commands')
 
-  // ── 持久化设置：命名空间 dsh-version-control，svnExecutable 留空 = 自动检测 ──
-  let scope = null
-  const memConfig = { svnExecutable: '' }
-  const readConfig = () => {
-    if (scope) {
-      try {
-        const value = scope.get()
-        if (value && typeof value.svnExecutable === 'string') return { svnExecutable: value.svnExecutable }
-      } catch {}
-    }
-    return { ...memConfig }
-  }
-  const initSettings = async () => {
+  // ── 持久化设置：<DSH_HOME>/version-control.json（svnExecutable 留空 = 自动检测）──
+  // DSH 0.4 的 settings 服务只提供 describe/update/replace/mutate，没有旧版 register()。
+  // 与 dsh-win-notify / dsh-mcp-compat 一样自己原子落 JSON；旧版 settings 里若已有非空
+  // svnExecutable，且还没有独立配置文件，则启动时一次性迁移过来。
+  const memConfig = readPersistedConfig()
+  const readConfig = () => ({ ...memConfig })
+  const migrateLegacySettings = async () => {
     try {
-      const mod = await ctx.loader.import('@deepseek-ai/schemastery')
+      const settings = ctx.get?.('settings')
+      if (typeof settings?.register !== 'function' || existsSync(configFile())) return
+      const loader = ctx.get?.('loader')
+      if (typeof loader?.import !== 'function') return
+      const mod = await loader.import('@deepseek-ai/schemastery')
       const z = mod && mod.default ? mod.default : mod
-      scope = ctx.settings.register(NS, z.object({ svnExecutable: z.string().default('') }))
+      const legacyScope = settings.register(NS, z.object({ svnExecutable: z.string().default('') }))
+      const legacyValue = legacyScope?.get?.()
+      const legacyPath = typeof legacyValue?.svnExecutable === 'string' ? legacyValue.svnExecutable.trim() : ''
+      if (legacyPath === '') return
+      writePersistedConfig({ svnExecutable: legacyPath })
+      memConfig.svnExecutable = legacyPath
+      console.log('[dsh-version-control] 已把旧 settings 中的 svnExecutable 迁移到', configFile())
     } catch (error) {
-      console.log('[dsh-version-control] settings 注册失败，回退内存态:', String((error && error.message) || error))
+      console.log('[dsh-version-control] 旧 settings 迁移失败（忽略，继续用独立配置）:', String((error && error.message) || error))
     }
   }
 
   const methods = buildApi(ctx, runtime, readConfig)
 
   const configHandler = async (req, res) => {
-    if (!trustedRequest(req, ctx.webRuntime.trustedHosts ?? [])) {
+    if (!trustedRequest(req, trustedHostsOf(ctx))) {
       writeJson(res, 403, { ok: false, error: { code: 'forbidden', message: 'Forbidden' } })
       return
     }
@@ -272,8 +328,8 @@ export async function apply(ctx) {
         throw new ApiError('Invalid "svnExecutable"')
       }
       try {
-        if (scope) await scope.update({ svnExecutable: next })
-        else Object.assign(memConfig, { svnExecutable: next })
+        writePersistedConfig({ svnExecutable: next })
+        memConfig.svnExecutable = next
       } catch (error) {
         console.log('[dsh-version-control] config 保存失败:', String((error && error.message) || error))
         throw new ApiError('Failed to save configuration', 'config-error', 500)
@@ -299,7 +355,7 @@ export async function apply(ctx) {
       kind: 'prefix',
       path: API_PREFIX,
       handler: async (req, res) => {
-        if (!trustedRequest(req, ctx.webRuntime.trustedHosts ?? [])) {
+        if (!trustedRequest(req, trustedHostsOf(ctx))) {
           writeJson(res, 403, { ok: false, error: { code: 'forbidden', message: 'Forbidden' } })
           return
         }
@@ -327,5 +383,5 @@ export async function apply(ctx) {
     return () => { for (const off of disposers) { try { off?.() } catch {} } }
   }, 'dsh-version-control: /version-control/api and /version-control/config routes')
 
-  void initSettings()
+  void migrateLegacySettings()
 }

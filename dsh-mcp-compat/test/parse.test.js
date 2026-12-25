@@ -3,7 +3,7 @@ import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import test from 'node:test'
-import { activeRootKeysFor, collectServers, cwdInWorkspace, denyListFor, filterServersForWorkspaces, parseCodexToml, parseMcpJson, parseOpencodeJson, windowsCommand } from '../index.js'
+import { activeRootKeysFor, collectServers, cwdInWorkspace, denyListFor, filterServersForWorkspaces, parseCodexToml, parseMcpJson, parseOpencodeJson, windowsCommand, workspaceRootOf } from '../index.js'
 
 // Codex 的 HTTP MCP 头写在服务器子表 [mcp_servers.<name>.http_headers] 里。
 // 历史 bug：解析器把这个子表当成新服务器段，Authorization 被丢弃，
@@ -26,6 +26,35 @@ test('parseCodexToml 读取 http_headers 子表', () => {
   assert.equal(servers[0].transport, 'streamable-http')
   assert.equal(servers[0].url, 'https://mcp-aireview.testplus.cn/v1/mcp')
   assert.deepEqual(servers[0].headers, { Authorization: 'Bearer token-123' })
+})
+
+// DSH 0.4.0-alpha.1 把 workspace 存储域升到 v3：Workspace 不再有 path，
+// 主目录要经 registry.environments.mainDirectory(defaultEnvironmentId) 读取。
+test('workspaceRootOf：0.4 从默认环境取主目录，不依赖已被移除的 Workspace.path', () => {
+  const registry = {
+    environments: {
+      mainDirectory(id) {
+        assert.equal(id, 'env-1')
+        return 'D:\\work\\projA'
+      },
+    },
+  }
+  const workspace = { id: 'ws-1', title: 'projA', defaultEnvironmentId: 'env-1', sessionIds: [] }
+  assert.equal(workspaceRootOf(registry, workspace), 'D:\\work\\projA')
+})
+
+test('workspaceRootOf：旧版只有 path 的工作区继续可用', () => {
+  assert.equal(workspaceRootOf({}, { path: 'D:\\work\\projB' }), 'D:\\work\\projB')
+  assert.equal(workspaceRootOf(undefined, { path: 'D:\\work\\projB' }), 'D:\\work\\projB')
+})
+
+test('workspaceRootOf：缺环境或查询失败时返回空串/旧 path，绝不产出 "undefined"', () => {
+  const broken = { environments: { mainDirectory() { throw new Error('boom') } } }
+  assert.equal(workspaceRootOf(broken, { defaultEnvironmentId: 'gone', title: 'x' }), '')
+  assert.equal(workspaceRootOf(broken, { defaultEnvironmentId: 'gone', path: 'D:\\legacy' }), 'D:\\legacy')
+  assert.equal(workspaceRootOf({ environments: {} }, { defaultEnvironmentId: 'e' }), '')
+  assert.equal(workspaceRootOf({ environments: { mainDirectory: () => '' } }, { path: 'D:\\fallback' }), 'D:\\fallback')
+  assert.equal(workspaceRootOf({}, null), '')
 })
 
 test('parseCodexToml 兼容 headers 子表与 bearer_token', () => {

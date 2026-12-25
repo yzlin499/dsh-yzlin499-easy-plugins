@@ -1154,6 +1154,27 @@ const buildUserMessage = (text) => ({
 // 只是工具被 deny 掉。于是「YunLiu 的项目级 riderMcp」会显示在 YZLWork 的会话里，
 // 看起来就像项目级 MCP 串到别的项目了。另外把不相关项目的 stdio 服务器也一起
 // spawn 出来纯属浪费进程。所以不在活动工作区的项目级服务器**根本不该挂载**。
+//
+// 工作区目录解析：
+//   · DSH 0.4.0-alpha.1 起 workspace 存储域升到 v3，Workspace.path 被移除；主目录改为
+//     `registry.environments.mainDirectory(workspace.defaultEnvironmentId)`。
+//   · 旧版 DSH（<=0.3.x）仍只有 `workspace.path`，保留为回退。
+const workspaceRootOf = (registry, workspace) => {
+  if (!workspace || typeof workspace !== 'object') return ''
+  const environments = registry && typeof registry === 'object' ? registry.environments : undefined
+  const defaultEnvironmentId = workspace.defaultEnvironmentId
+  if (defaultEnvironmentId !== undefined && defaultEnvironmentId !== null
+    && environments && typeof environments.mainDirectory === 'function') {
+    try {
+      const directory = environments.mainDirectory(defaultEnvironmentId)
+      if (typeof directory === 'string' && directory !== '') return directory
+    } catch {
+      // 环境记录缺失或注册表不可读时走旧字段/空值，绝不把 undefined 当成目录。
+    }
+  }
+  return typeof workspace.path === 'string' ? workspace.path : ''
+}
+
 const filterServersForWorkspaces = (servers, activeRootKeys) => {
   const active = new Set(activeRootKeys || [])
   return (servers || []).filter((s) => !s.workspaceRoot || active.has(pathKey(s.workspaceRoot)))
@@ -1191,7 +1212,7 @@ const PROJECT_FILES = [
 ]
 
 // 测试钩子：node 脚本可直接 import 本模块做解析验证
-export { parseMcpJson, parseOpencodeJson, parseCodexToml, collectServers, projectScanRoots, windowsCommand, pathKey, cwdInWorkspace, denyListFor, workspaceKeyOf, disabledToolsFor, mergeDeny, filterMcpResourceServersText, hideDisabledMcpPromptSections, serverOfTool, enabledToolsFor, DEFAULT_OFF, defaultOffToolNames, hiddenToolsForWorkspace, listServers, SYSTEM_GROUP, OFFICIAL_SOURCE, SEED_OFFICIAL_TOOLS, extractToolNames, scanOfficialToolNames, describeWorkspaceTools, describeSessionTools, renderCallTemplate, renderTemplate, normalizeStore, buildUserMessage, filterServersForWorkspaces, activeRootKeysFor, PROJECT_FILES, isWsl, getWslHostIp, wslFallbackUrl, wslTunnelTarget, wslSubnetOf, winPortListeners, winPortProxyHas, winPortProxyLegacyHas, winFirewallHas, hostListenerState }
+export { parseMcpJson, parseOpencodeJson, parseCodexToml, collectServers, projectScanRoots, windowsCommand, pathKey, cwdInWorkspace, denyListFor, workspaceKeyOf, disabledToolsFor, mergeDeny, filterMcpResourceServersText, hideDisabledMcpPromptSections, serverOfTool, enabledToolsFor, DEFAULT_OFF, defaultOffToolNames, hiddenToolsForWorkspace, listServers, SYSTEM_GROUP, OFFICIAL_SOURCE, SEED_OFFICIAL_TOOLS, extractToolNames, scanOfficialToolNames, describeWorkspaceTools, describeSessionTools, renderCallTemplate, renderTemplate, normalizeStore, buildUserMessage, filterServersForWorkspaces, activeRootKeysFor, workspaceRootOf, PROJECT_FILES, isWsl, getWslHostIp, wslFallbackUrl, wslTunnelTarget, wslSubnetOf, winPortListeners, winPortProxyHas, winPortProxyLegacyHas, winFirewallHas, hostListenerState }
 
 // 支持按启用的 family（配置源体系）过滤。enabled 为空/未传时 = 全部开启（保持原行为）。
 // 只扫项目级（workspace 根目录）配置：用户级配置已交给官方 Connectors 页
@@ -1456,7 +1477,9 @@ export async function apply(ctx) {
     const registry = ctx.get?.('workspaceRegistry')
     if (!registry) return []
     try {
-      return registry.list().map((w) => String(w.path))
+      return registry.list()
+        .map((w) => workspaceRootOf(registry, w))
+        .filter((root) => root !== '')
     } catch {
       return []
     }
@@ -2132,8 +2155,9 @@ export async function apply(ctx) {
         const registry = ctx.get?.('workspaceRegistry')
         // 无 Web UI 的 profile（acp / headless）没有 workspaceRegistry：把在线会话的
         // cwd 直接当作项目根来扫配置，项目级 MCP 也能挂上（不做门控，全部工具全给）。
+        // 有注册表时统一走 workspaceRoots()：0.4 起目录在默认环境里，不再读 Workspace.path。
         roots = registry
-          ? registry.list().map((w) => String(w.path))
+          ? workspaceRoots()
           : liveSessionCwds()
       } catch (e) {
         log('workspaceRegistry 不可用:', String((e && e.message) || e))
