@@ -5,18 +5,27 @@ every plugin of the shipped `standard` preset and replaces only the **compaction
 backend**: instead of an eight-section prose summary, an earlier span of history is
 folded into a **single card** that the model can ask about, expand, and actually read back.
 
-> Status: **v0.6.3**. 0.6.3 fixes compaction-backend compatibility with DSH
-> `0.4.0-alpha.1`: the official engine rejects `compactionRetries` (an unknown key
-> fails construction) and adds `retainTail` (default `false` makes `retainRatio`
-> inert). This release stops sending the old key, always passes `retainTail: true`
-> to keep the raw-tail semantics, and adds a `check:compaction` sentinel built on the
-> real official `BasicCompactionEngine`.
+> Status: **v0.6.4**. 0.6.4 follows the pressure-formula change in DSH
+> `0.4.0-alpha.2`: the official engine now uses
+> `threshold = floor(min(W × thresholdRatio, W − headroomTokens))` (**no longer
+> deducting the request output cap**), defaults to `0.9 / 32768`, and adds a check
+> that, without a configured `summarizationProvider`, the room above the trigger
+> leaves at least `minSummaryTokens` for the summary. This package explicitly
+> passes `0.25 / 65536`, so its threshold stays `min(W×25%, W−64K)`
+> (1,048,576 window → 262,144 tokens); the real official engine was probed at
+> 1M/256K, 1M/384K, 128K/64K and 80K/16K with both threshold and summary-room rules
+> passing. The `check:compaction` sentinel now covers both rules.
 >
-> 0.6.2 lowered the automatic fold threshold from the official default 80% to **25%**,
-> keeping about 16% of recent history verbatim; for a 1M
-> window with a 300K output reservation it folds around 250K tokens instead of
-> waiting past 60%. The sidebar "Context outline" shows the auto-fold threshold,
-> trigger, and tool-step gate.
+> 0.6.3 fixed compaction-backend compatibility with DSH `0.4.0-alpha.1`: the official
+> engine rejects `compactionRetries` (an unknown key fails construction) and adds
+> `retainTail` (default `false` makes `retainRatio` inert). This package stops
+> sending the old key and always passes `retainTail: true` to keep the raw-tail
+> semantics.
+>
+> 0.6.2 lowered the automatic fold threshold from the official default of that time
+> (80%) to **25%**, keeping about 16% of recent history verbatim; for a 1M window
+> (with a 256K–384K output reservation) it folds around 262K tokens. The sidebar
+> "Context outline" shows the auto-fold threshold, trigger, and tool-step gate.
 >
 > The theme of 0.6.0 was "retrieval must be real": model-visible
 > output, session ownership, cross-restart archives and superseded constraints were all
@@ -53,8 +62,16 @@ Electron's `fs` can read `app.asar`):
 ```powershell
 cd dsh-context-optimize
 npm run check:preset     # resolves every preset package name and diffs row ids against the shipped standard.patch.yml
-npm run check:compaction # instantiates the real installed BasicCompactionEngine with this package's config and checks the keys/retainTail semantics
+npm run check:compaction # instantiates the real official BasicCompactionEngine and checks keys, retainTail, pressure threshold and summary-room rules
 ```
+
+Since DSH `0.4.0-alpha.2` the official pressure formula is
+`floor(min(W × thresholdRatio, W − headroomTokens))` (the output cap `O` is no longer
+deducted), defaulting to `thresholdRatio 0.9` / `headroomTokens 32768`; without a
+`summarizationProvider`, the room above the trigger must leave at least
+`minSummaryTokens` for the summary. This package explicitly passes `0.25 / 65536`,
+so the official engine resolves `maxTokens = 65536` and `minSummaryTokens = 16384`,
+which passes on typical windows.
 
 > Known gap: this preset's `skill-filesystem` row does **not** set `customSkillDirs`, so
 > the DSH-bundled skills (`dsh-doc`, `dsh-upgrade-plugin`, …) are not offered in this
@@ -253,9 +270,9 @@ On the `context-optimize-compaction` row in `cordis.patch.yml`:
 
 | Field | Default | Meaning |
 |---|---|---|
-| `thresholdRatio` | `0.25` | Auto-fold pressure fraction of the context window; official default is `0.8`, this package uses 25% |
+| `thresholdRatio` | `0.25` | Auto-fold pressure fraction of the context window; official default in `0.4.0-alpha.2` is `0.9`, this package uses 25% |
 | `retainRatio` | `0.16` | Recent verbatim tail fraction (of `W - output reservation`); official default. Since 0.4 the official `retainTail` defaults to `false`, which makes this inert; this package always passes `retainTail: true` to keep the raw-tail semantics |
-| `headroomTokens` | `65536` | Extra pressure headroom beyond the output reservation; official default |
+| `headroomTokens` | `65536` | Pressure headroom (tokens kept free at the top of the window); official `0.4.0-alpha.2` default is `32768`, this package keeps the old `65536` (it also decides the official summary `maxTokens`; rerun `check:compaction` after changing it) |
 | `minToolStepsBetweenFolds` | `3` | Tool steps required between folds; `0` disables the gate |
 | `cruiseProvider` / `cruiseModel` | `''` | Route used to write the card; empty follows the routed request |
 | `maxTokens` | `2000` | Card output cap (a card is far smaller) |
@@ -267,17 +284,30 @@ On the `context-optimize-compaction` row in `cordis.patch.yml`:
 
 Automatic folds use the official `BasicCompactionEngine` pressure path; this
 package forwards `thresholdRatio` / `retainRatio` / `headroomTokens` plus
-`retainTail: true` to it. With a 1M window and a 300K output reservation the
-threshold is min(1M×25%, 1M−300K−64K) = 250K tokens.
+`retainTail: true` to it. Since DSH `0.4.0-alpha.1` the pressure formula is
+`floor(min(W × thresholdRatio, W − headroomTokens))` — the request output cap is
+**no longer deducted**. This package explicitly passes `0.25 / 65536`, so a
+1,048,576 window (whether the output reservation is 256K or 384K) triggers at
+262,144 tokens and a 131,072 window at 32,768; smaller windows (W < 87,381) are
+governed by `W − 65536`.
 
 Since DSH `0.4.0-alpha.1` the official engine rejects `compactionRetries`
 (an unknown key fails compaction-backend construction) and adds `retainTail`
 (when it is `false`, the default, `retainRatio` is inert and recent dialogue is
 quoted as text instead). This package no longer exposes `compactionRetries`
-and always passes `retainTail: true`. After an upgrade run
-`npm run check:compaction`: it instantiates the real installed official
-`BasicCompactionEngine` once with the package's config and verifies the keys
-and retention semantics are accepted.
+and always passes `retainTail: true`.
+
+DSH `0.4.0-alpha.2` adds a summary-output-room check to the official engine: without
+a configured `summarizationProvider`, the room above the trigger must leave at least
+`minSummaryTokens` for the summary. The official `maxTokens` follows this package's
+`headroomTokens` (65536) and `minSummaryTokens` defaults to `min(16384, maxTokens)`
+= 16384, so the default config passes on typical windows (the sentinel probes
+1M/256K, 1M/384K, 128K/64K and 80K/16K). If you lower `headroomTokens`, the check gets
+harder; if you lower it a lot, lower `thresholdRatio` too or explicitly pass `maxTokens`
+/ `minSummaryTokens` (official rule: when a headroom below about 21846 decides the
+trigger, `maxTokens` or `minSummaryTokens` must not exceed three quarters of it).
+After an upgrade run `npm run check:compaction`: it instantiates the real official
+`BasicCompactionEngine` and probes the pressure threshold and summary-room rules.
 
 ## Known limits
 

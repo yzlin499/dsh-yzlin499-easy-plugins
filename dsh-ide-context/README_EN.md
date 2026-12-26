@@ -53,7 +53,7 @@ No project name/path and no selected text — just file + position; the model re
 ## Configuration
 
 Config file: `<DSH_HOME>/ide-context.json` (default `~/.dsh/ide-context.json`); reload the plugin after editing.
-It does **not** use `ctx.settings` — DSH 0.2.x exposes no `register` there (only describe/update/replace/mutate), so this follows `dsh-win-notify` / `dsh-mcp-compat` and stores a plain JSON file.
+It does **not** use `ctx.settings` — DSH 0.4 exposes no `register` there (only describe/update/replace/mutate), so this follows `dsh-mcp-compat` and stores a plain JSON file.
 
 ```json
 {

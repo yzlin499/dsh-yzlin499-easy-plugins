@@ -18,8 +18,8 @@
 // 请求进入模型、并作为持久快照留在会话历史里。
 //
 // 配置：<DSH_HOME>/ide-context.json（默认 ~/.dsh/ide-context.json）。**不用**
-// `ctx.settings` —— DSH 0.2.x 的 settings 服务没有 `register`（只有 describe/update/
-// replace/mutate），与 dsh-win-notify / dsh-mcp-compat 一样直接落 JSON 文件。
+// `ctx.settings` —— DSH 0.4 的 settings 服务没有 `register`（只有 describe/update/
+// replace/mutate），与 dsh-mcp-compat 一样直接落 JSON 文件。
 // ═══════════════════════════════════════════════════════════════════════════
 
 import { readFileSync } from 'node:fs'

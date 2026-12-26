@@ -1,7 +1,7 @@
 # dsh-yzlin499-easy-plugins
 
 [![License: MITNC-1.0](https://img.shields.io/badge/License-MITNC--1.0-red.svg)](LICENSE)
-[![DSH](https://img.shields.io/badge/DSH-0.4.0--alpha.1-blue)](https://github.com/deepseek-ai/DeepSeek-Harness)
+[![DSH](https://img.shields.io/badge/DSH-0.4.0--alpha.2-blue)](https://github.com/deepseek-ai/DeepSeek-Harness)
 
 这里有你那个毛坯房 DSH 急需加进去的小功能。大功能你再找找，小功能我就先帮你做了一批了。
 
@@ -22,9 +22,7 @@
 |---|---|---|
 | [dsh-mcp-compat](dsh-mcp-compat/README.md) | 标准 MCP 配置兼容（项目级）：自动读取工作区根目录的 `.mcp.json` / `opencode.json` / `.cursor/mcp.json` / `.codex/config.toml`，把每个 MCP 服务器挂载为 dsh-mcp-client 实例，工具以 `mcp__<名>__*` 出现且只对本工作区可见（用户级配置交给官方 Connectors 页）；右键工作区 → MCP 工具… 可按工作区启停单个工具（MCP 服务器与插件追加的工具；DSH 自带内置工具不列出、始终启用），设置卡片可设「默认关闭」（整台服务器 / 单个插件工具），右侧栏「MCP 管理」面板可临时注入 / 手动调用 | 可用，偶有兼容问题 |
 | [dsh-version-control](dsh-version-control/README.md) | 统一版本控制：接入官方 `ui-sidebar-right` 侧边栏，支持 Git 与 SVN 的变更、历史、差异、提交和更新 | 稳定 |
-| [dsh-ctx-menu](dsh-ctx-menu/README.md) | 右键增强：复用官方统一右键，只补官方缺的「打开方式 ▸ / 复制相对路径 / 复制文件内容」 | 稳定 |
-| [dsh-win-notify](dsh-win-notify/README.md) | Windows 原生吐司通知：权限申请 / 发起提问 / 运行停止时弹右下角通知，网页挂后台也能第一时间知道；支持仅后台通知模式 | 稳定 |
-| [dsh-recent-tps](dsh-recent-tps/README.md) | 最近 30 秒速度：给输入框下方的会话统计面板多一行「最近 30 秒速度」，官方四行读数与样式原样保留 | 稳定 |
+| [dsh-recent-tps](dsh-recent-tps/README.md) | 最近 30 秒速度：给输入框下方的会话统计面板多一行「最近 30 秒速度」，官方四行读数与样式原样保留（0.1.3：移除已失效的 `ChatSnapshot.legacy` 兜底） | 稳定 |
 | [dsh-trajectory-edit](dsh-trajectory-edit/README.md) | 轨迹面板右键：编辑某条记录的文本，或按规则自动清理退化的重复内容（帧级日志手术，写前备份、写后复读校验、失败回滚） | 维护中 |
 | [dsh-context-optimize](dsh-context-optimize/README.md) | 上下文优化模式：新增一个继承官方 `standard` 的会话模式，把压缩后端换成「卡片折叠」——早期任务段折成固定骨架的一页卡片（巡航写结论、代码抽文件/命令/错误/逐字证据），**默认上下文到约 25% 就自动折叠、保留近期约 16% 原文**；给主 agent `fold_context` / `ask_folded` / `expand_folded` 三个工具（归档跨重启可取回，取回内容真的到模型面前）；`/fold-tree` 主动折叠并派新 agent 诊断整棵折叠树；侧边栏另加一页「上下文大纲」 | 预览 |
 | [dsh-ide-context](dsh-ide-context/README.md) | IDE 上下文注入：每次你发消息时，用 IDE 的 `execute_tool` 路由取一次「活动文件 + 光标 + 选区 + 选中代码」，**signature 变了才注入**；当前工作区没有该路由工具（没装 IDE 插件 / 没配 MCP）或调用失败就安静跳过 | 新增 |
@@ -48,8 +46,6 @@
 ```powershell
 dsh plugin --profile web add "github:yzlin499/dsh-yzlin499-easy-plugins#path:/dsh-mcp-compat"
 dsh plugin --profile web add "github:yzlin499/dsh-yzlin499-easy-plugins#path:/dsh-version-control"
-dsh plugin --profile web add "github:yzlin499/dsh-yzlin499-easy-plugins#path:/dsh-ctx-menu"
-dsh plugin --profile web add "github:yzlin499/dsh-yzlin499-easy-plugins#path:/dsh-win-notify"
 dsh plugin --profile web add "github:yzlin499/dsh-yzlin499-easy-plugins#path:/dsh-recent-tps"
 dsh plugin --profile web add "github:yzlin499/dsh-yzlin499-easy-plugins#path:/dsh-trajectory-edit"
 dsh plugin --profile web add "github:yzlin499/dsh-yzlin499-easy-plugins#path:/dsh-context-optimize"
@@ -89,7 +85,6 @@ dsh-yzlin499-easy-plugins/
 │   ├── Install.md              # 安装 / 卸载
 │   ├── Settings.md             # 插件设置持久化（settings）读写指南
 │   ├── 参考.md                  # 官方文档与生态链接
-│   ├── ctx-menu/               # dsh-ctx-menu 的需求 / 调研 / 设计
 │   ├── context-optimize/       # dsh-context-optimize 的生态调研 / 设计 / 落地记录
 │   └── codex-import/           # Codex 会话导入调研
 └── dsh-*/                      # 每个插件包（bundle），目录即包

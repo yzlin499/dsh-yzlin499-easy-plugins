@@ -273,7 +273,7 @@ export async function apply(ctx) {
 
   // ── 持久化设置：<DSH_HOME>/version-control.json（svnExecutable 留空 = 自动检测）──
   // DSH 0.4 的 settings 服务只提供 describe/update/replace/mutate，没有旧版 register()。
-  // 与 dsh-win-notify / dsh-mcp-compat 一样自己原子落 JSON；旧版 settings 里若已有非空
+  // 与 dsh-mcp-compat 一样自己原子落 JSON；旧版 settings 里若已有非空
   // svnExecutable，且还没有独立配置文件，则启动时一次性迁移过来。
   const memConfig = readPersistedConfig()
   const readConfig = () => ({ ...memConfig })

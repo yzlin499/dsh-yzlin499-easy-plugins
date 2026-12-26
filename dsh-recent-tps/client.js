@@ -37,7 +37,8 @@
 //
 // 三、数据来源（插槽标准注入面，不碰私有 API / 别人 DOM）
 //   · `useProjection('sessionStats')` —— 官方整段统计，四行官方读数与 30 秒采样都用它；
-//     缺失时用 `useChat(s => s.legacy.nodes)` 折叠兜底（与官方 deriveStats 逐项同口径）。
+//     DSH 0.3.0-rc.2 起 ChatSnapshot.legacy 已移除，投影不可用时与官方一样隐藏读数，
+//     不再调用已被移除的 `useChat` / 旧 `legacy.nodes` 兜底。
 //   · 插槽标准 prop `sessionId` —— 采样历史按会话隔离。
 //   · `configForms` 只读一个字段：`ui-chat.performanceUsage`（简洁 / 详细），
 //     保证官方「简洁模式只显示速度」的行为不被破坏。
@@ -49,7 +50,7 @@ window.__ModuleLoader__.load({
     const ReactDOM = require('react-dom')
 
     const NS = 'dsh-recent-tps'
-    const VERSION = '0.1.2'
+    const VERSION = '0.1.3'
     const log = (...args) => console.log('[recent-tps]', ...args)
 
     /** 统计窗口：最近 30 秒（想换窗口改这一处） */
@@ -142,8 +143,6 @@ window.__ModuleLoader__.load({
     // ── 纯逻辑（test/ 直接测）────────────────────────────────────────────
     const EMPTY_NODES = []
     const selectSelf = (value) => value
-    const selectNodes = (snapshot) => (snapshot && snapshot.legacy && snapshot.legacy.nodes) || EMPTY_NODES
-
     function isRecord(value) {
       return typeof value === 'object' && value !== null && !Array.isArray(value)
     }
@@ -495,16 +494,15 @@ window.__ModuleLoader__.load({
 
     // ── 读数（替换官方 activity 条目）──────────────────────────────────────
     function ActivityPill(props) {
-      const { useChat, useProjection, useLabels, usePerformanceUsage, sessionId } = props
-      const nodes = useChat(selectNodes)
+      const { useProjection, useLabels, usePerformanceUsage, sessionId } = props
       const projected = useProjection('sessionStats')
       const labels = useLabels(selectSelf)
       const mode = usePerformanceUsage(selectSelf)
       const seat = useDialogSeat()
 
       const stats = React.useMemo(
-        () => (isRecord(projected) ? projected : foldStats(nodes)),
-        [projected, nodes],
+        () => (isRecord(projected) ? projected : foldStats(EMPTY_NODES)),
+        [projected],
       )
 
       // 30 秒速度：每次投影变化记一笔采样（不挂定时器），读数锚在最后一个采样点上。

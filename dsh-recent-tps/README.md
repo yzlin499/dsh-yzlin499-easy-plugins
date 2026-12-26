@@ -85,15 +85,13 @@ dsh plugin --profile web remove dsh-recent-tps
 
 | 来源 | 用途 |
 |---|---|
-| 来源 | 用途 |
-|---|---|
-| `useProjection('sessionStats')` | 四行官方读数 + 30 秒采样（拿不到的字段用 `useChat` 折叠兜底） |
-| `useChat(s => s.legacy.nodes)` | 仅当投影缺失时折叠出整段统计 |
+| `useProjection('sessionStats')` | 四行官方读数 + 30 秒采样；投影不可用时与官方一致隐藏读数（0.1.3 起不再依赖已被 DSH 移除的 `ChatSnapshot.legacy` / `useChat` 兜底） |
 | 插槽标准 prop `sessionId` | 采样历史按会话隔离 |
 | `configForms` → `ui-chat.performanceUsage` | 只读档位，保证「简洁模式只显示速度」不被破坏 |
 
 ## 注意
 
+- DSH `0.4.0-alpha.2` 下 `sessionStats` 投影仍在；本插件只读官方数据源，不碰审批 / 会话状态服务。0.1.3 移除了旧 `useChat(s => s.legacy.nodes)` 死兜底（该字段在 `0.3.0-rc.2` 已移除）。
 - 30 秒速度按**已结算**的 step 算：正在流式生成的那一步还没结算，所以读数最多滞后一步
   （官方整段读数同样滞后）；反过来说，没有新 step 结算时它也不会自己变。
 - 不挂任何定时器：投影变了才记采样、才重算，空闲时零开销。

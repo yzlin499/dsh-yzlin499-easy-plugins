@@ -97,13 +97,13 @@ DOM:
 
 | Source | Used for |
 |---|---|
-| `useProjection('sessionStats')` | the four official rows plus the 30-second samples (with a `useChat` fold as fallback for missing fields) |
-| `useChat(s => s.legacy.nodes)` | only folds the whole-session stats when the projection is unavailable |
+| `useProjection('sessionStats')` | the four official rows plus the 30-second samples; when the projection is unavailable the reading is hidden just like the official one (since 0.1.3 it no longer relies on the removed `ChatSnapshot.legacy` / `useChat` fallback) |
 | the standard `sessionId` prop | keeps sampling history per session |
 | `configForms` → `ui-chat.performanceUsage` | read-only detail level, so "compact shows speed only" stays intact |
 
 ## Notes
 
+- On DSH `0.4.0-alpha.2` the `sessionStats` projection is still present; this plugin reads only official data sources and does not touch approval / session-status services. 0.1.3 removes the dead `useChat(s => s.legacy.nodes)` fallback (that field was removed in `0.3.0-rc.2`).
 - The 30-second speed is computed from **settled** steps: the step currently streaming has not
   settled yet, so the reading lags by at most one step (the official whole-session reading lags the
   same way); conversely, it cannot drift while nothing new settles.

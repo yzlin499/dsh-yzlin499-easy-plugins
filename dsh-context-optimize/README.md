@@ -4,14 +4,20 @@
 `standard` 模式的全部插件，只把**压缩后端**换掉——历史不再被压成一段
 官方八段摘要，而是折成**一页卡片**，卡片可以问、可以展开，原文取回得到。
 
-> 状态：**v0.6.3**。0.6.3 修复 DSH `0.4.0-alpha.1` 的压缩后端兼容：官方移除了
-> `compactionRetries`（未知键会让引擎实例化抛错），并新增 `retainTail`（默认 `false`
-> 会让 `retainRatio` 失效）。本版不再传旧键、固定 `retainTail: true` 保住原始尾部语义，
-> 并新增基于真实官方 `BasicCompactionEngine` 的 `check:compaction` 哨兵。
+> 状态：**v0.6.4**。0.6.4 跟进 DSH `0.4.0-alpha.2` 的压缩压力公式变化：官方改为
+> `threshold = floor(min(W × thresholdRatio, W − headroomTokens))`（**不再扣请求输出上限**），
+> 官方默认改为 `0.9 / 32768`，并新增「未配置 `summarizationProvider` 时，触发阈值之上必须留够
+> `minSummaryTokens` 摘要输出」的校验。本包显式传 `0.25 / 65536`，阈值仍为 `min(W×25%, W−64K)`
+> （1,048,576 窗口 → 262,144 tok），并已在 1M/256K、1M/384K、128K/64K、80K/16K 上通过真实官方
+> 引擎的阈值与摘要空间探测；`check:compaction` 哨兵也已升级覆盖这两项。
 >
-> 0.6.2 把自动折叠水位从官方默认 80% 降到 **25%**，
-> 保留近期约 16% 原文；对 1M 窗口 + 300K 输出预留，约 250K tok 就折，
-> 不再等到 60%+。侧边栏「上下文大纲」会显示自动折叠水位、触发来源和步数闸门。
+> 0.6.3 修复 DSH `0.4.0-alpha.1` 的压缩后端兼容：官方移除了 `compactionRetries`（未知键会让
+> 引擎实例化抛错），并新增 `retainTail`（默认 `false` 会让 `retainRatio` 失效）。本包不再传旧键、
+> 固定 `retainTail: true` 保住原始尾部语义。
+>
+> 0.6.2 把自动折叠水位从当时官方默认的 80% 降到 **25%**，保留近期约 16% 原文；
+> 对 1M 窗口（输出预留 256K~384K）约 262K tok 就折。侧边栏「上下文大纲」会显示自动折叠水位、
+> 触发来源和步数闸门。
 >
 > 0.6.0 的主线是「让取回是真的」：模型的可见内容、
 > 会话归属、跨重启的归档、改口后的约束都修过一遍；卡片加了「结论」与「逐字证据」；
@@ -43,8 +49,13 @@ DSH 把某个包改名 / 删除后，这一行就成了死引用，而失败方�
 ```powershell
 cd dsh-context-optimize
 npm run check:preset     # 逐条解析 preset 插件名 + 与官方 standard.patch.yml 对照行 id
-npm run check:compaction # 用当前安装的真实官方 BasicCompactionEngine 实例化，核对配置键与 retainTail 语义
+npm run check:compaction # 用真实官方 BasicCompactionEngine 实例化，核对配置键、retainTail、压力阈值与摘要输出空间规则
 ```
+
+DSH `0.4.0-alpha.2` 起官方压力公式为 `floor(min(W × thresholdRatio, W − headroomTokens))`
+（不再扣输出上限 `O`），官方默认 `thresholdRatio 0.9` / `headroomTokens 32768`；未配置
+`summarizationProvider` 时，触发阈值之上必须给摘要留够 `minSummaryTokens` 输出。本包显式
+`0.25 / 65536`：官方解析出 `maxTokens = 65536`、`minSummaryTokens = 16384`，典型窗口均通过。
 
 > 已知差异：本 preset 的 `skill-filesystem` **没有**配 `customSkillDirs`，
 > 所以 DSH 自带的那批技能（`dsh-doc`、`dsh-upgrade-plugin` 等）在这个模式里不可见。
@@ -234,9 +245,9 @@ agent/pre-step ──> 压力检查（本包默认 W×0.25，保留近期 16%）
 
 | 字段 | 默认 | 含义 |
 |---|---|---|
-| `thresholdRatio` | `0.25` | 自动折叠水位（占上下文窗口比例）；官方默认 `0.8`，本包默认 25% |
+| `thresholdRatio` | `0.25` | 自动折叠水位（占上下文窗口比例）；官方 `0.4.0-alpha.2` 默认 `0.9`，本包默认 25% |
 | `retainRatio` | `0.16` | 近期逐字保留比例（相对 `W - 输出预留`）；沿用官方默认。0.4 起官方 `retainTail` 默认 `false` 会让它失效，本插件固定传 `retainTail: true` 保持原始尾部语义 |
-| `headroomTokens` | `65536` | 输出预留之外的额外压力余量；沿用官方默认 |
+| `headroomTokens` | `65536` | 压力余量（窗口顶部保持空闲的 token 数）；官方 `0.4.0-alpha.2` 默认 `32768`，本包沿用旧默认 `65536`（也决定官方摘要 `maxTokens`，改动后请跑 `check:compaction`） |
 | `minToolStepsBetweenFolds` | `3` | 距上次折叠至少多少个工具步才允许再折；`0` 关闭闸门 |
 | `cruiseProvider` / `cruiseModel` | `''` | 写卡用的路由；留空跟随当前请求路由 |
 | `maxTokens` | `2000` | 卡片输出上限（卡片本身应远小于它） |
@@ -248,13 +259,23 @@ agent/pre-step ──> 压力检查（本包默认 W×0.25，保留近期 16%）
 
 自动折叠走官方 `BasicCompactionEngine` 的 pressure 路径；本包把
 `thresholdRatio` / `retainRatio` / `headroomTokens` 与 `retainTail: true` 传给官方引擎。
-1M 窗口、300K 输出预留时，阈值 = min(1M×25%, 1M−300K−64K) = 250K tok。
+DSH `0.4.0-alpha.1` 起压力阈值公式为 `floor(min(W × thresholdRatio, W − headroomTokens))`，
+**不再扣除请求输出上限**。本包显式 `0.25 / 65536`，所以 1,048,576 窗口（无论输出预留 256K 还是
+384K）都在 262,144 tok 触发，131,072 窗口在 32,768 tok 触发；更小窗口（W < 87,381）由
+`W − 65536` 决定。
 
 DSH `0.4.0-alpha.1` 起官方移除了 `compactionRetries`（未知键会让压缩后端实例化失败），
 并新增 `retainTail`（默认 `false` 时 `retainRatio` 不生效、近期对话改为引用文本）。
-本包不再暴露 `compactionRetries`，并固定 `retainTail: true`。升级后请运行
-`npm run check:compaction`：它会用当前安装的真实官方 `BasicCompactionEngine` 实例化一次，
-确认配置键与保留语义仍被接受。
+本包不再暴露 `compactionRetries`，并固定 `retainTail: true`。
+
+DSH `0.4.0-alpha.2` 又给官方引擎加了摘要输出空间校验：没有配置 `summarizationProvider` 时，
+触发阈值之上留给摘要的输出必须 ≥ `minSummaryTokens`。官方 `maxTokens` 默认跟随本包传入的
+`headroomTokens`（65536），`minSummaryTokens` 默认 `min(16384, maxTokens)` = 16384，因此默认配置在
+典型窗口上都通过（哨兵会逐一探测 1M/256K、1M/384K、128K/64K、80K/16K）。若把 `headroomTokens`
+调得很小，需要同步调低 `thresholdRatio`，或显式配置 `maxTokens` / `minSummaryTokens`（官方规则：
+由低于约 21846 的 headroom 决定阈值时，`maxTokens` 或 `minSummaryTokens` 不得超过它的四分之三）。
+升级后请运行 `npm run check:compaction`：它会用真实官方 `BasicCompactionEngine` 实例化并探测
+压力阈值与摘要输出空间规则。
 
 ## 已知限制
 

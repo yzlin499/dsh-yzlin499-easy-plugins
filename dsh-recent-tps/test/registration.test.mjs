@@ -2,7 +2,7 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
 
-import { loadClient, createFakeForms, makeCtx, registrationFor } from './harness.mjs'
+import { loadClient, bindInject, createFakeForms, installLocalStorage, makeCtx, registrationFor } from './harness.mjs'
 
 const { exports, internals } = loadClient()
 const { NS } = internals
@@ -88,4 +88,35 @@ test('重复 apply：每次都注册一条读数，且注入样式标签', () =>
   })
   assert.equal(ctx.slotRegistrations.filter((entry) => entry.spec.id === 'activity').length, 2)
   assert.ok(ctx.effects.length >= 2, 'locale 订阅必须挂在 ctx.effect 上（可逆）')
+})
+
+test('0.4 渲染契约：只依赖官方现存的标准 props（不再调用 useChat / legacy.nodes）', () => {
+  installLocalStorage()
+  const { ctx } = mount()
+  const dock = registrationFor(ctx, 'activity')
+  const injected = bindInject(dock.spec.inject())
+  // 模拟 DSH 0.4 的真实插槽注入面：useProjection + sessionId + 自己 inject 的两个 hook，
+  // 不提供 useChat（0.4 的 ChatSnapshot 已无 legacy）。
+  const stats = { turns: 2, steps: 3, llmMs: 1500, toolMs: 800, ttftMs: 200, ttftSteps: 2, decodeMs: 1000, decodeTokens: 120 }
+  const props = {
+    ...injected,
+    sessionId: 's-render',
+    useProjection: (key) => (key === 'sessionStats' ? stats : undefined),
+  }
+  let thrown = null
+  try {
+    dock.component(props)
+  } catch (error) {
+    thrown = error
+  }
+  assert.equal(thrown, null, `渲染不得依赖已移除的 prop：${thrown?.message ?? ''}`)
+})
+
+test('投影不可用时与官方一致：不渲染读数（返回 null），不崩溃', () => {
+  installLocalStorage()
+  const { ctx } = mount()
+  const dock = registrationFor(ctx, 'activity')
+  const injected = bindInject(dock.spec.inject())
+  const props = { ...injected, sessionId: 's-empty', useProjection: () => undefined }
+  assert.equal(dock.component(props), null)
 })

@@ -107,7 +107,8 @@
                 name: 'dsh-context-optimize/compaction'
                 config:
                   # 高频自动折叠：上下文约达到窗口 25% 就由官方 pressure 路径触发。
-                  # 官方默认 80%；对 1M 窗口 + 300K 输出预留，实际要到约 63.4% 才折，太晚。
+                  # 0.4.0-alpha.2 官方默认 0.9 / 32768、公式 min(W×ratio, W−headroom) 不扣输出预留；
+                  # 本包显式 0.25 / 65536：1M 窗口在 262,144 tok 触发，官方默认则要到约 943K。
                   thresholdRatio: 0.25
                   # 近期逐字保留比例（相对 W - 输出预留），沿用官方默认 16%。
                   # 0.4 起官方 retainTail 默认 false 会让它失效；compaction.js 固定传 retainTail: true。

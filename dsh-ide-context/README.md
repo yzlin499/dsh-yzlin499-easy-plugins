@@ -54,7 +54,7 @@ dsh plugin --profile web add "github:yzlin499/dsh-yzlin499-easy-plugins#path:/ds
 
 配置文件：`<DSH_HOME>/ide-context.json`（默认 `~/.dsh/ide-context.json`），改完重载插件生效。
 **不用** `ctx.settings`——DSH 0.2.x 的 settings 服务没有 `register`（只有 describe/update/replace/mutate），
-与 `dsh-win-notify` / `dsh-mcp-compat` 一样直接落 JSON 文件。
+与 `dsh-mcp-compat` 一样直接落 JSON 文件。
 
 ```json
 {

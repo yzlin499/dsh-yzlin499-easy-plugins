@@ -11,8 +11,6 @@
 |---|---|---|
 | `dsh-mcp-compat` | 自动读取工作区根目录的标准 MCP 配置（项目级：`.mcp.json` / `opencode.json` / `.cursor/mcp.json` / `.codex/config.toml`）并连接；用户级配置由官方 Connectors 页管理 | `dsh plugin --profile web add "github:yzlin499/dsh-yzlin499-easy-plugins#path:/dsh-mcp-compat"` |
 | `dsh-version-control` | 官方 `ui-sidebar-right` 侧边栏里的 Git / SVN 版本控制 | `dsh plugin --profile web add "github:yzlin499/dsh-yzlin499-easy-plugins#path:/dsh-version-control"` |
-| `dsh-ctx-menu` | 右键增强：侧栏行复用官方菜单，正文文件行给自定义动作 | `dsh plugin --profile web add "github:yzlin499/dsh-yzlin499-easy-plugins#path:/dsh-ctx-menu"` |
-| `dsh-win-notify` | Windows 原生吐司通知（权限申请 / 提问 / 运行结束） | `dsh plugin --profile web add "github:yzlin499/dsh-yzlin499-easy-plugins#path:/dsh-win-notify"` |
 | `dsh-recent-tps` | 会话统计面板加一行「最近 30 秒速度」（官方读数与样式原样保留） | `dsh plugin --profile web add "github:yzlin499/dsh-yzlin499-easy-plugins#path:/dsh-recent-tps"` |
 | `dsh-trajectory-edit` | 轨迹面板右键：编辑 / 自动清理某条记录（帧级日志手术，备份 + 复读校验 + 回滚）。**维护中**：只修 bug、不接新需求 | `dsh plugin --profile web add "github:yzlin499/dsh-yzlin499-easy-plugins#path:/dsh-trajectory-edit"` |
 | `dsh-context-optimize` | 「上下文优化」会话模式（继承官方 `standard`）：压缩后端换成卡片折叠 + 折叠准入，主 agent 得到 `fold_context` / `ask_folded` / `expand_folded`，侧边栏一页「上下文大纲」 | `dsh plugin --profile web add "github:yzlin499/dsh-yzlin499-easy-plugins#path:/dsh-context-optimize"` |
@@ -28,7 +26,7 @@
 选择要装的插件，按上表命令执行（一次一个；也见根 README 的整段命令块）：
 
 ```powershell
-dsh plugin --profile web add "github:yzlin499/dsh-yzlin499-easy-plugins#path:/dsh-ctx-menu"
+dsh plugin --profile web add "github:yzlin499/dsh-yzlin499-easy-plugins#path:/dsh-mcp-compat"
 ```
 
 安装完成后**重启 DSH Web**，完成。
@@ -38,8 +36,6 @@ dsh plugin --profile web add "github:yzlin499/dsh-yzlin499-easy-plugins#path:/ds
 ```powershell
 dsh plugin --profile web remove dsh-mcp-compat
 dsh plugin --profile web remove dsh-version-control
-dsh plugin --profile web remove dsh-ctx-menu
-dsh plugin --profile web remove dsh-win-notify
 dsh plugin --profile web remove dsh-recent-tps
 dsh plugin --profile web remove dsh-trajectory-edit
 dsh plugin --profile web remove dsh-context-optimize
@@ -75,7 +71,7 @@ gradle -p dsh-ide-context/ide-mcp-tools buildPlugin
 
 ```json
 // ~/.dsh/profiles/<profile>/package.json
-"dsh-ctx-menu": "link:E:/User/WorkPath/dsh-yzlin499-easy-plugins/dsh-ctx-menu"
+"dsh-mcp-compat": "link:E:/User/WorkPath/dsh-yzlin499-easy-plugins/dsh-mcp-compat"
 ```
 
 之后重启 DSH 就加载本地最新代码。`link:` 只适合自己调试，对外分发仍用上面的 GitHub 直装命令
@@ -90,8 +86,8 @@ gradle -p dsh-ide-context/ide-mcp-tools buildPlugin
   把打印的 key 加入 `~/.dsh/profiles/<profile>/pnpm-workspace.yaml` 的 `allowBuilds`
   段后重跑。（本仓库插件均为纯 JS、无构建脚本，一般不会触发。）
 - **装了却没生效**：确认装进了当前正在跑的 profile（`--profile` 别写错），并**重启过**
-  DSH Web；`dsh-win-notify` 等插件还依赖 PowerShell，首次弹通知失败时看 Host 日志里的
-  `[win-notify]` 前缀。
+  DSH Web；若仍无效，看 Host 日志里对应插件的前缀（如 `[mcp-compat]`、
+  `[context-optimize]`、`[dsh-version-control]`）。
 
 ## 原理（可选看）
 

@@ -46,15 +46,18 @@ export const DEFAULTS = {
   /**
    * 自动折叠水位（占上下文窗口的比例）。
    *
-   * 官方 compaction-basic 默认是 0.8，且还要先扣掉输出预留与 64K 余量；
-   * 对 1M 窗口、300K 输出预留的模型，实际要到约 63.4% 才触发。
+   * DSH 0.4.0-alpha.2 起官方 compaction-basic 的压力公式为
+   * floor(min(W × thresholdRatio, W − headroomTokens))，不再扣请求输出上限 O；
+   * 官方默认改为 thresholdRatio 0.9 / headroomTokens 32768（0.4.0-alpha.1 及更早
+   * 为 0.8 / 65536 且会先扣输出预留）。本包显式传 0.25 / 65536，因此
+   * 阈值 = min(W × 0.25, W − 65536)：1M 窗口约 25%（262,144 tok），不随输出预留变化。
    * 这个模式下折叠是常态：上下文刚过四分之一就折，折完只保留近期一段，
    * 让后续很长一段时间都处在低水位。
    */
   thresholdRatio: 0.25,
-  /** 近期逐字保留比例；沿用官方默认 16%（相对 W - 输出预留）。 */
+  /** 近期逐字保留比例；沿用官方默认 16%（相对 W - 输出预留），0.4 起需 retainTail: true 才生效。 */
   retainRatio: 0.16,
-  /** 输出预留之外的额外压力余量；沿用官方默认 64K。 */
+  /** 压力余量（窗口顶部保持空闲的 token 数）；本包沿用旧官方默认 64K（0.4.0-alpha.2 官方默认改为 32768）。 */
   headroomTokens: 65_536,
   /** 距上次折叠至少经过多少个工具步才允许再折；0 表示不设闸门。 */
   minToolStepsBetweenFolds: 3,
@@ -82,6 +85,11 @@ export const DEFAULTS = {
  * 并新增 `retainTail`，默认 `false` 时 `retainRatio` 不生效、最近对话改为引用进
  * 检查点。本插件的「保留近期原文尾部」设计依赖原始尾部，因此这里固定传
  * `retainTail: true`，让 `retainRatio` 保持原有含义。
+ *
+ * DSH 0.4.0-alpha.2 起压力阈值不再扣请求输出上限，并在未配置 `summarizationProvider`
+ * 时要求触发阈值之上留够 `minSummaryTokens` 的摘要输出空间。本包 `headroomTokens: 65536`
+ * 让官方解析出 `maxTokens = 65536`、`minSummaryTokens = 16384`，典型窗口均满足；
+ * 若调小 `headroomTokens`，需要重跑 `npm run check:compaction` 核对新公式下的约束。
  * @param {typeof DEFAULTS} [options] - 已与默认值合并后的插件配置。
  * @returns {object} 官方 `BasicCompactionConfig`。
  */
@@ -118,9 +126,9 @@ export async function apply(ctx, config = {}) {
 
   class ContextOptimizeCompaction extends BasicCompactionEngine {
     constructor(innerCtx) {
-      // 低水位与保留策略交给官方 BasicCompactionEngine 计算：
-      //   threshold = floor(min(W × thresholdRatio, W - 输出预留 - headroomTokens))
-      // 1M 窗口 / 300K 输出预留时，0.25 对应 250K tok，而不是官方的 ~634K tok。
+      // 低水位与保留策略交给官方 BasicCompactionEngine 计算（0.4.0-alpha.2 公式）：
+      //   threshold = floor(min(W × thresholdRatio, W - headroomTokens))，不再扣输出预留。
+      // 1M 窗口用本包 0.25 / 65536 得 262,144 tok；官方默认 0.9 / 32768 要到 ~943K tok。
       // 0.4.0-alpha.1 起官方不再接受 compactionRetries，且 retainTail 默认 false；
       // buildBaseConfig 负责只传官方认可且能保住原始尾部语义的键。
       super(innerCtx, buildBaseConfig(options))

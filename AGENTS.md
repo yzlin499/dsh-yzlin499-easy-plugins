@@ -17,11 +17,9 @@
 |---|---|---|---|---|
 | `dsh-mcp-compat` | 0.15.1 | 读取标准 MCP 配置（**仅项目级**：`.mcp.json` / `opencode.json` / `.cursor/mcp.json` / `.codex/config.toml`；用户级交给官方 Connectors 页），挂载为 dsh-mcp-client 实例；按工作区门控工具（右键工作区 → MCP 工具…，同时管系统侧挂载的 MCP 服务器与插件追加的工具；DSH 自带内置工具不列出、始终启用），设置卡片可设「默认关闭」（按服务器 / 按插件工具），右侧栏「MCP 管理」面板可临时注入 / 手动调用。DSH 0.4 起工作区目录从默认环境 `environments.mainDirectory(defaultEnvironmentId)` 读取（旧版回退 `Workspace.path`） | 是 | 是 |
 | `dsh-version-control` | 0.4.2 | 接入官方 `ui-sidebar-right` 的 Git / SVN 版本控制面板；trustedHosts 读 `webStartup`（旧版回退 `webRuntime`），`svnExecutable` 独立持久化到 `<DSH_HOME>/version-control.json`（旧版 settings 值一次性迁移） | 是 | 是 |
-| `dsh-ctx-menu` | 0.3.3 | 向 DSH 官方统一右键（`ctx.contextMenus`）贡献官方缺的动作：打开方式子菜单 / 复制相对路径 / 复制文件内容；打开方式走 `remote:desktopFiles`（旧版 `remote.session` 回退） | 是 | 是 + 静态自检 |
-| `dsh-win-notify` | 0.2.1 | Windows 原生吐司通知（权限申请 / 提问 / 运行结束）+ 设置卡片 + 打开配置文件 | 是 | 是 |
-| `dsh-recent-tps` | 0.1.2 | 会话统计面板加一行「最近 30 秒速度」（同 id 顶替官方 `activity` 读数） | 是 | 是 |
+| `dsh-recent-tps` | 0.1.3 | 会话统计面板加一行「最近 30 秒速度」（同 id 顶替官方 `activity` 读数）；0.1.3 移除已失效的 `ChatSnapshot.legacy` 兜底，投影不可用时与官方一致隐藏 | 是 | 是 |
 | `dsh-trajectory-edit` | 0.1.1（维护中） | 轨迹面板右键：编辑 / 自动清理某条记录（帧级日志手术，备份 + 复读校验 + 回滚） | 是 | 是 |
-| `dsh-context-optimize` | 0.6.3 | 「上下文优化」会话模式（preset，继承官方 `standard`）：压缩后端换成卡片折叠 + 折叠准入，**默认 25% 水位自动折叠、保留近期约 16% 原文**（官方默认 80%，对 1M 窗口实际约 63% 才折）；主 agent 得到 `fold_context` / `ask_folded` / `expand_folded` 三个工具（归档 = 内存 + `storages/context-optimize/spans` 磁盘索引，按 `exec.agent` 隔离，`render` 把原文真的交给模型）；卡片 v2 带「结论 + 逐字证据 + 真 token 预算」；约束账本挂在系统提示词里且永不自动作废；`/fold-tree` 主动折叠并派新 agent 诊断整棵折叠树；侧边栏一页「上下文大纲」（先判断当前模式，非优化模式只显示模式名；显示自动折叠水位、触发来源与步数闸门；数据来自 Host 的 `/context-optimize/outline`，重启后从磁盘归档索引恢复）。**preset 必须逐行跟上官方 `standard.patch.yml`**，`npm run check:preset` 是哨兵；**0.4 起固定 `retainTail: true`、不再传 `compactionRetries`**，`npm run check:compaction` 用真实官方引擎实例化做契约哨兵 | 是 | 是 |
+| `dsh-context-optimize` | 0.6.4 | 「上下文优化」会话模式（preset，继承官方 `standard`）：压缩后端换成卡片折叠 + 折叠准入，**默认 25% 水位自动折叠、保留近期约 16% 原文**（官方 0.4.0-alpha.2 起默认 0.9 / headroom 32768 且不再扣输出上限；本包显式 0.25 / 65536，阈值 = `min(W×0.25, W−65536)`）；主 agent 得到 `fold_context` / `ask_folded` / `expand_folded` 三个工具（归档 = 内存 + `storages/context-optimize/spans` 磁盘索引，按 `exec.agent` 隔离，`render` 把原文真的交给模型）；卡片 v2 带「结论 + 逐字证据 + 真 token 预算」；约束账本挂在系统提示词里且永不自动作废；`/fold-tree` 主动折叠并派新 agent 诊断整棵折叠树；侧边栏一页「上下文大纲」（先判断当前模式，非优化模式只显示模式名；显示自动折叠水位、触发来源与步数闸门；数据来自 Host 的 `/context-optimize/outline`，重启后从磁盘归档索引恢复）。**preset 必须逐行跟上官方 `standard.patch.yml`**，`npm run check:preset` 是哨兵；**0.4 起固定 `retainTail: true`、不再传 `compactionRetries`**，`npm run check:compaction` 用真实官方引擎实例化并验证 alpha.2 的压力阈值与摘要输出空间规则 | 是 | 是 |
 | `dsh-ide-context` | 0.1.1 | IDE 上下文注入：`agent/pre-step` 里看本步认领的用户消息（`payload.messages`），用当前 agent 可见的 `*__execute_tool` 路由工具取 IDE 位置，`signature` 变了才追加一行 `form: snapshot` 的 user 消息（`用户此刻在 IDE 状态:<相对路径>:<行>:<列>`，有选区是 `…:621:2-630:7`）；工作区没有该路由工具、IDE 报的项目与会话 cwd 对不上、或调用失败都跳过。配置走 `<DSH_HOME>/ide-context.json`（不用 `ctx.settings.register`，DSH 0.2.x 没有） | 否（Host 侧工具） | 是 |
 
 ### IDE 侧插件（JetBrains，不是 DSH 包）
@@ -45,9 +43,10 @@
 │   ├── Install.md              # 安装 / 卸载 / 本地联调
 │   ├── Settings.md             # 插件配置持久化（settings）读写指南
 │   ├── 参考.md                  # 官方文档与生态链接
-│   ├── ctx-menu/               # 需求-右键优化 / 调研-右键插件 / 设计-右键优化
 │   ├── context-optimize/       # 上下文优化：生态调研 / 官方机制 / 设计 / v0.2 落地记录
-│   └── codex-import/           # Codex 会话导入系列调研（尚未实现）
+│   ├── codex-import/           # Codex 会话导入系列调研（尚未实现）
+│   ├── remote-access/          # 远程访问调研
+│   └── plugin-market-installed/ # 官方发现页 / 市场插件调研
 ├── package.json                # 仓库元信息（private，勿发布）
 └── dsh-*/                      # 每个插件包，目录即包结构
     ├── package.json            # 含 dsh.bundle.patch 声明
@@ -55,7 +54,7 @@
     ├── index.js                # Host 半侧（ESM）
     ├── client.js               # Client 半侧（可选）
     ├── dsh.plugin.json         # DSH 插件清单（可选）
-    ├── scripts/                # 辅助脚本（可选，如 ctx-menu 的 check.mjs）
+    ├── scripts/                # 辅助脚本（可选，如 dsh-context-optimize 的哨兵脚本）
     ├── test/                   # node --test 测试（可选）
     └── README.md / README_EN.md # 插件文档（中 / 英，必须双份）
 
@@ -105,14 +104,14 @@ dsh-ide-context/                # 特例：DSH 插件 + 配套的 IDE 侧 JetBra
 ## 常用命令
 
 ```powershell
-# 安装 / 卸载（可换包名：dsh-mcp-compat、dsh-version-control、dsh-ctx-menu、dsh-win-notify、dsh-recent-tps、dsh-trajectory-edit、dsh-context-optimize、dsh-ide-context）
-dsh plugin --profile web add "github:yzlin499/dsh-yzlin499-easy-plugins#path:/dsh-ctx-menu"
-dsh plugin --profile web remove dsh-ctx-menu
+# 安装 / 卸载（可换包名：dsh-mcp-compat、dsh-version-control、dsh-recent-tps、dsh-trajectory-edit、dsh-context-optimize、dsh-ide-context）
+dsh plugin --profile web add "github:yzlin499/dsh-yzlin499-easy-plugins#path:/dsh-mcp-compat"
+dsh plugin --profile web remove dsh-mcp-compat
 
 # 测试（在插件目录内；无 scripts.test 的插件直接用 node --test）
-cd dsh-ctx-menu
+cd dsh-context-optimize
 npm test                    # = node --test "test/*.test.mjs"
-npm run check               # = node scripts/check.mjs 静态自检，见下
+npm run check               # = check:preset + check:compaction 两个升级哨兵，见下
 
 # 仓库级批量跑测试
 Get-ChildItem -Directory -Filter 'dsh-*' | ForEach-Object { Push-Location $_; npm test --if-present; Pop-Location }
@@ -124,10 +123,15 @@ Get-ChildItem -Directory -Filter 'dsh-*' | ForEach-Object { Push-Location $_; np
 验证流程：安装 → **重启 DSH Web** → 观察插件是否出现 / 生效。
 `dsh plugin` 底层 = pnpm 装到 `~/.dsh/profiles/<profile>/` + 自动写入挂载清单。
 
-`dsh-ctx-menu/scripts/check.mjs` 是**面向 DSH 版本升级的哨兵**：它读官方 `app.asar`，
-从同版本官方包的 `src/` 源码断言插件依赖的非公开锚点仍然存在（0.4 起客户端 `lib/client.js` 被压缩，
-按字节匹配 lib 字面量会误报），DSH 升级后先失败、而不是让插件静默失效。
-默认 asar 路径写死在脚本里，换机器 / 换安装位置时用 `--asar <路径>` 指定。
+**面向 DSH 版本升级的哨兵**（升级后先跑它们，先失败而不是让插件静默失效）：
+
+- `dsh-context-optimize/scripts/check-preset.mjs`（`npm run check:preset`）：解析 preset 的插件名并与官方
+  `standard.patch.yml` 对照行 id；
+- `dsh-context-optimize/scripts/check-compaction.mjs`（`npm run check:compaction`）：用当前安装的真实官方
+  `BasicCompactionEngine` 实例化插件配置，核对官方接受的键与 `retainTail` 语义，并在典型上下文窗口上
+  核对压力阈值与摘要输出空间规则；
+- `dsh-trajectory-edit/scripts/check.mjs`（`npm run check`）：按字节读官方 `app.asar` 断言日志格式与轨迹
+  面板锚点仍在，默认 asar 路径写死在脚本里，换机器用 `--asar <路径>` 指定。
 
 ## 代码约定
 
@@ -145,7 +149,7 @@ Get-ChildItem -Directory -Filter 'dsh-*' | ForEach-Object { Push-Location $_; np
   - 服务：`ctx.locale`（`inject: ["locale"]`）；`locale.getLocale().active` 取值
     `'zh' | 'en'`（服务缺失时默认中文）。
   - 语言切换：用 `locale.subscribe(fn)` 订阅（返回退订函数），切换后重取数据 / 重渲染。
-  - 实例：`dsh-ctx-menu`、`dsh-version-control` 的 Client 都注入 `locale` 并提供中英文案。
+  - 实例：`dsh-version-control`、`dsh-mcp-compat`、`dsh-recent-tps` 的 Client 都注入 `locale` 并提供中英文案。
 - **主题（theme）规范**：配色用 `--dsw-alias-*` 变量。注意 **`Theme.listTokens`
   只列出核心可覆盖子集**，完整别名层在主题包的 `styles/design-platform.css`
   （`label-tertiary` / `label-dimmed` / `bg-layer-3` / `bg-module-platform` /
@@ -158,8 +162,9 @@ Get-ChildItem -Directory -Filter 'dsh-*' | ForEach-Object { Push-Location $_; np
   - 需要 JS 判断主题时：`ctx.theme.getTheme().active.colorScheme`（`'light'|'dark'`），
     或订阅 `theme/change` 事件。
 - **插件设置（`plugins.bundle.config`）规范**：见 [Docs/Settings.md](Docs/Settings.md)；
-  现成实现参考 `dsh-win-notify` / `dsh-version-control`（开关 / 单字段型）与
-  `dsh-mcp-compat`（多字段型）。旧槽位 `settings.plugin.item` 已不存在，别再用。
+  现成实现参考 `dsh-version-control`（单字段型）与 `dsh-mcp-compat`（多字段型）。
+  旧槽位 `settings.plugin.item` 已不存在，别再用；官方 0.4 的 `settings` 服务也没有 `register()`，
+  配置请用插件自己的 JSON 文件持久化。
 - **测试**：新增或修改插件逻辑时尽量补 `test/*.test.mjs`（`node --test`，
   用 `test/fake-dom.mjs` 这类假 DOM 隔离 Client 逻辑），提交前跑一遍。
 
@@ -178,7 +183,7 @@ Get-ChildItem -Directory -Filter 'dsh-*' | ForEach-Object { Push-Location $_; np
   安装 / 卸载表、本文件「当前插件」表、[Docs/README.md](Docs/README.md) 索引。
 - **删除插件**时同样四处同步，把条目**直接删掉**即可：不留下线清单、不留指向已删目录的死链。
 - **暂停维护**的插件保留全部条目，只在状态列 / 本文件里标「维护中」（只修 bug、不接新需求）。
-- 调研 / 设计类长文档放 `Docs/<主题>/`（如 `ctx-menu/`、`codex-import/`），
+- 调研 / 设计类长文档放 `Docs/<主题>/`（如 `context-optimize/`、`codex-import/`），
   按「需求 → 调研 → 设计」命名，同组文档之间的相对链接保持可用。
 - 这类文档是**带日期的快照**（含当时的实测数据与版本号），不随代码演进回改；
   需要更新结论时新增文档，别改历史记录。

@@ -1,18 +1,13 @@
 # DSH 插件配置持久化（settings）读写指南
 
-> 结论先行：**Host 侧用官方 `ctx.settings` 注册命名空间并读写 `~/.dsh/settings.yaml`，
-> Client 侧设置卡片注册进官方 `settings.plugin.item`（keyed 插槽，以该命名空间为键）**。
-> 卡片的数据读写可走插件自己的 HTTP 路由（由 Host 转发读写），也可直接使用
-> `settingsScope`——从 0.1.0-rc.7 起官方已移除 WEB_SETTINGS_NAMESPACES 白名单，
-> 第三方命名空间对 Web 侧同样可用（见第 2 节）。
+> **DSH 0.4.x 现状（2026-12-26）**：当前官方 `settings` 服务（`SettingsForms`）只提供
+> `describe` / `update` / `replace` / `mutate`，**没有 `register()`**；本仓库的 `dsh-mcp-compat`、
+> `dsh-version-control`、`dsh-ide-context` 均已改用插件自己的 JSON 文件持久化（`<DSH_HOME>/*.json`），
+> 设置卡片注册到 `plugins.bundle.config`（以 bundle 包名为 key）。
 >
-> 本仓库现成实现：`dsh-win-notify`（开关型，最简单）、`dsh-mcp-compat`（多字段 + 勾选项目级扫描来源）。
->
-> **DSH 0.4.0-alpha.1 现状提醒（2026-12-25）**：当前官方 `settings` 服务（`SettingsForms`）只提供
-> `describe` / `update` / `replace` / `mutate`，**没有 `register()`**；`dsh-win-notify`、
-> `dsh-mcp-compat`、`dsh-version-control` 已改用插件自己的 JSON 文件持久化（`<DSH_HOME>/*.json`），
-> 设置卡片仍注册到 `plugins.bundle.config`。下文关于 `ctx.settings.register` / `scope.get/update`
-> 的写法是 0.2/0.3 时代的历史指南，留作参考，新插件不要直接照抄。
+> 下文关于 `ctx.settings.register` / `settings.plugin.item` / `scope.update` 的写法是
+> 0.2/0.3 时代的历史指南，留作机制参考；新插件请直接看
+> [§3 的设置卡片 UI 规范](#设置卡片-ui-规范pluginsbundleconfig) 与现存插件的 JSON 持久化实现。
 
 ## 1. 官方 settings 是什么
 
@@ -81,13 +76,13 @@ Host 路由 handler
 
 ### Host 半侧（index.js）
 
-以 `dsh-win-notify` 为蓝本（完整文件见 `dsh-win-notify/index.js`）：
+以下为 0.2/0.3 时代的历史写法示例（generic 写法，仅作机制参考）：
 
 ```js
-export const name = 'win-notify'
+export const name = 'example-notify'
 export const inject = ['settings', 'webServer', 'loader']
 
-const NS = 'dsh-win-notify'
+const NS = 'example-notify'
 const DEFAULTS = { enabled: true, notifyApproval: true, notifyQuestion: true, notifyDone: true, mode: 'always' }
 
 export async function apply(ctx) {
@@ -105,7 +100,7 @@ export async function apply(ctx) {
       mode: z.string().default('always'),
     }))
   } catch (e) {
-    console.log('[win-notify] settings 注册失败，回退内存态:', String(e?.message || e))
+    console.log('[example-notify] settings 注册失败，回退内存态:', String(e?.message || e))
   }
 
   const readConfig = () => {
@@ -114,7 +109,7 @@ export async function apply(ctx) {
         const v = scope.get()
         if (v && typeof v === 'object') return { ...DEFAULTS, ...v }
       } catch (e) {
-        console.log('[win-notify] settings 读取失败，回退内存态:', String(e?.message || e))
+        console.log('[example-notify] settings 读取失败，回退内存态:', String(e?.message || e))
       }
     }
     return { ...memConfig }
@@ -122,10 +117,10 @@ export async function apply(ctx) {
 
   ctx.webServer.register({
     kind: 'prefix',
-    path: '/win-notify',                 // 路由前缀；fiber 卸载时自动注销
+    path: '/example-notify',                 // 路由前缀；fiber 卸载时自动注销
     handler: async (req, res) => {
       const url = new URL(req.url, 'http://localhost')
-      if (url.pathname === '/win-notify/config' && req.method === 'GET') {
+      if (url.pathname === '/example-notify/config' && req.method === 'GET') {
         sendJson(res, readConfig())
         return
       }
@@ -157,14 +152,14 @@ function SettingsCard() {
   const [cfg, setCfg] = React.useState({ ...DEFAULTS, status: '' })
 
   React.useEffect(() => {
-    fetch('/win-notify/config')           // GET 读
+    fetch('/example-notify/config')           // GET 读
       .then(r => r.json())
       .then(d => setCfg(s => ({ ...s, ...d })))
       .catch(() => setCfg(s => ({ ...s, status: '读取失败' })))
   }, [])
 
   const save = () => {
-    fetch('/win-notify/config', {         // POST 写（走插件路由 → Host scope.update）
+    fetch('/example-notify/config', {         // POST 写（走插件路由 → Host scope.update）
       method: 'POST',
       headers: { 'content-type': 'application/json' },
       body: JSON.stringify(cfg),
@@ -212,25 +207,23 @@ function SettingsCard() {
     **默认闭合**
   - 展开区 `.pc-body{border-top:1px solid var(--dsw-alias-border-l2);padding:14px 16px}`
 - **无设置项的插件不加卡片**（避免空卡）。
-- 现成实现：`dsh-mcp-compat`（多字段 + 勾选扫描来源）、`dsh-win-notify` /
-  `dsh-version-control`（开关 / 单字段 + 打开配置文件）。
+- 现成实现：`dsh-mcp-compat`（多字段 + 勾选扫描来源）、`dsh-version-control`
+  （单字段）；两者都用插件自己的 JSON 文件落盘，而不是 `ctx.settings.register`。
 
 ## 4. 落盘验证
 
 ```powershell
 # 读写后检查
-Get-Content ~/.dsh/settings.yaml
-# → dsh-win-notify:
-#     enabled: true
-#     notifyApproval: true
-#     mode: background
-# 且其它官方段（ui-theme、locale…）及注释原样保留（官方 diff 写入的表现）
+Get-Content ~/.dsh/mcp-compat.json
+Get-Content ~/.dsh/version-control.json
+# → 插件自己的 JSON 配置
 ```
 
 ## 5. 现状与展望
 
 - **0.1.0-rc.7 起**：官方已移除 WEB_SETTINGS_NAMESPACES 白名单，`settings.describe`
   返回所有已注册命名空间，`settingsScope` 对第三方命名空间可用。
-- 本仓库插件保持「Client 走自身路由、Host 用 ctx.settings」的架构（历史惯性，
-  功能上完全等价）；新插件的设置卡片可直接用 `settingsScope` 直连，更省事。
-- 无论哪种方式，**卡片注册都必须带 `key: <命名空间>`**（keyed 插槽契约）。
+- 本仓库在 DSH 0.4 的现状：`dsh-mcp-compat`、`dsh-version-control`、`dsh-ide-context` 均由
+  Client 走插件自身路由、Host 用 `<DSH_HOME>/*.json` 原子落盘；设置卡片用
+  `plugins.bundle.config`（key 为 bundle 包名）。
+- 无论哪种方式，**卡片注册都必须带 `key: <bundle 包名>`**（keyed 插槽契约）。

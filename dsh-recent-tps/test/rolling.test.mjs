@@ -40,7 +40,7 @@ test('导出契约：name / inject / version', () => {
   assert.equal(exports.name, NS)
   assert.equal(NS, 'dsh-recent-tps')
   assert.deepEqual(exports.inject, ['slots', 'locale'])
-  assert.equal(VERSION, '0.1.2')
+  assert.equal(VERSION, '0.1.3')
   assert.equal(typeof exports.apply, 'function')
 })
 
