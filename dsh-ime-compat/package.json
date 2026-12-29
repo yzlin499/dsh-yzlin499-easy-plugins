@@ -1,0 +1,49 @@
+{
+  "name": "dsh-ime-compat",
+  "version": "0.1.0",
+  "description": "Chinese IME compatibility: type 、 wherever / opens the DSH command menu; picking a command replaces it through the native flow, while not picking keeps 、 unchanged.",
+  "type": "module",
+  "main": "index.js",
+  "exports": {
+    ".": "./index.js",
+    "./client": "./client.js",
+    "./locale/*.json": "./locale/*.json",
+    "./package.json": "./package.json"
+  },
+  "files": [
+    "index.js",
+    "client.js",
+    "cordis.patch.yml",
+    "locale/*.json",
+    "README.md",
+    "README_EN.md"
+  ],
+  "scripts": {
+    "test": "node --test \"test/*.test.mjs\""
+  },
+  "dsh": {
+    "bundle": {
+      "patch": "./cordis.patch.yml"
+    },
+    "client": {
+      "platform": "web",
+      "immediately": true,
+      "inject": [
+        "@deepseek-ai/dsh-client-input-trigger"
+      ]
+    }
+  },
+  "keywords": [
+    "dsh",
+    "deepseek-harness",
+    "dsh-plugin",
+    "ime",
+    "chinese",
+    "slash",
+    "command-palette"
+  ],
+  "engines": {
+    "node": ">=20"
+  },
+  "license": "LicenseRef-MITNC-1.0"
+}

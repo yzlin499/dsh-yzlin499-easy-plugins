@@ -11,6 +11,7 @@
 | [Settings.md](Settings.md) | 插件配置持久化：官方 `ctx.settings` 机制、历史白名单坑、Host + Client 正确姿势、设置卡片 UI 规范 |
 | [参考.md](参考.md) | 官方文档与插件生态链接 |
 | [../dsh-ide-context/ide-mcp-tools/README.md](../dsh-ide-context/ide-mcp-tools/README.md) | IDE 侧 JetBrains 插件：给 IDE 内置 MCP Server 补编辑器状态工具（非 DSH 插件包） |
+| [../dsh-ime-compat/README.md](../dsh-ime-compat/README.md) | 中文输入法兼容插件：在原生 `/` 触发位置用「、」打开命令面板；选中命令后才替换为 `/`，未选择保留「、」 |
 
 ## 深度文档（按主题归档）
 

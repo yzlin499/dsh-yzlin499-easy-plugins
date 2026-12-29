@@ -15,6 +15,7 @@
 | `dsh-trajectory-edit` | 轨迹面板右键：编辑 / 自动清理某条记录（帧级日志手术，备份 + 复读校验 + 回滚）。**维护中**：只修 bug、不接新需求 | `dsh plugin --profile web add "github:yzlin499/dsh-yzlin499-easy-plugins#path:/dsh-trajectory-edit"` |
 | `dsh-context-optimize` | 「上下文优化」会话模式（继承官方 `standard`）：压缩后端换成卡片折叠 + 折叠准入，主 agent 得到 `fold_context` / `ask_folded` / `expand_folded`，侧边栏一页「上下文大纲」 | `dsh plugin --profile web add "github:yzlin499/dsh-yzlin499-easy-plugins#path:/dsh-context-optimize"` |
 | `dsh-ide-context` | IDE 上下文注入：每次发消息时经 IDE 的 `execute_tool` 路由取编辑器状态，`signature` 变了才注入（需要 IDE 侧装 `ide-mcp-tools` 且当前项目配了 MCP） | `dsh plugin --profile web add "github:yzlin499/dsh-yzlin499-easy-plugins#path:/dsh-ide-context"` |
+| `dsh-ime-compat` | 中文输入法兼容：在原生 `/` 能触发的位置输入「、」同样拉起命令面板；选中命令后才由原生流程替换为 `/…`（或按原生 `/` 消费），没选保留「、」 | `dsh plugin --profile web add "github:yzlin499/dsh-yzlin499-easy-plugins#path:/dsh-ime-compat"` |
 
 > 各插件的具体用法见插件自身的 `README.md` / `README_EN.md`，不在这里重复。
 
@@ -40,6 +41,7 @@ dsh plugin --profile web remove dsh-recent-tps
 dsh plugin --profile web remove dsh-trajectory-edit
 dsh plugin --profile web remove dsh-context-optimize
 dsh plugin --profile web remove dsh-ide-context
+dsh plugin --profile web remove dsh-ime-compat
 ```
 
 ## IDE 侧插件（JetBrains）

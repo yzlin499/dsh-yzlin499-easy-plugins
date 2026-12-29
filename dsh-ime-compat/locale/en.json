@@ -1,0 +1,6 @@
+{
+  "meta": {
+    "title": "Chinese IME compatibility",
+    "description": "Type 、 in the Chinese IME to open DSH's native command menu wherever / would trigger. The draft keeps 、 until you pick a command; the native flow then replaces it with / (or consumes it as /). Positions follow the native / rule exactly."
+  }
+}

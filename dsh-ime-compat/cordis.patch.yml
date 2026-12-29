@@ -1,0 +1,4 @@
+# dsh-ime-compat —— 只往组合树里 insert 自己一行，不 patch 他人配置。
+- insert:
+    - id: ime-compat
+      name: dsh-ime-compat

@@ -11,6 +11,11 @@
 面向使用者的说明在 [README.md](README.md)；本文件面向改代码的人和 AI 代理，
 深度资料在 [Docs/](Docs/README.md)。三者分工不重复：**README 讲怎么用，本文件讲怎么改，Docs 讲为什么这么设计。**
 
+## 查找插件（硬性要求）
+
+找任何插件都必须同时核对三项指标：GitHub 的 Stars 量、npm 的下载量、作者的维护是否勤奋（最近发布 / 提交活跃度）。
+调研结论必须给出这三项的具体数据与统计口径（如 30 天 / 周下载量、统计日期），缺任一项视为调研未完成。
+
 ## 当前插件
 
 | 目录 / 包名 | 版本 | 一句话 | 有 Client 半侧 | 有测试 |
@@ -21,6 +26,7 @@
 | `dsh-trajectory-edit` | 0.1.1（维护中） | 轨迹面板右键：编辑 / 自动清理某条记录（帧级日志手术，备份 + 复读校验 + 回滚） | 是 | 是 |
 | `dsh-context-optimize` | 0.6.4 | 「上下文优化」会话模式（preset，继承官方 `standard`）：压缩后端换成卡片折叠 + 折叠准入，**默认 25% 水位自动折叠、保留近期约 16% 原文**（官方 0.4.0-alpha.2 起默认 0.9 / headroom 32768 且不再扣输出上限；本包显式 0.25 / 65536，阈值 = `min(W×0.25, W−65536)`）；主 agent 得到 `fold_context` / `ask_folded` / `expand_folded` 三个工具（归档 = 内存 + `storages/context-optimize/spans` 磁盘索引，按 `exec.agent` 隔离，`render` 把原文真的交给模型）；卡片 v2 带「结论 + 逐字证据 + 真 token 预算」；约束账本挂在系统提示词里且永不自动作废；`/fold-tree` 主动折叠并派新 agent 诊断整棵折叠树；侧边栏一页「上下文大纲」（先判断当前模式，非优化模式只显示模式名；显示自动折叠水位、触发来源与步数闸门；数据来自 Host 的 `/context-optimize/outline`，重启后从磁盘归档索引恢复）。**preset 必须逐行跟上官方 `standard.patch.yml`**，`npm run check:preset` 是哨兵；**0.4 起固定 `retainTail: true`、不再传 `compactionRetries`**，`npm run check:compaction` 用真实官方引擎实例化并验证 alpha.2 的压力阈值与摘要输出空间规则 | 是 | 是 |
 | `dsh-ide-context` | 0.1.1 | IDE 上下文注入：`agent/pre-step` 里看本步认领的用户消息（`payload.messages`），用当前 agent 可见的 `*__execute_tool` 路由工具取 IDE 位置，`signature` 变了才追加一行 `form: snapshot` 的 user 消息（`用户此刻在 IDE 状态:<相对路径>:<行>:<列>`，有选区是 `…:621:2-630:7`）；工作区没有该路由工具、IDE 报的项目与会话 cwd 对不上、或调用失败都跳过。配置走 `<DSH_HOME>/ide-context.json`（不用 `ctx.settings.register`，DSH 0.2.x 没有） | 否（Host 侧工具） | 是 |
+| `dsh-ime-compat` | 0.1.0 | 中文输入法兼容（纯 Client）：在原生 `/` 能触发的位置（行首、空白后、标点后）输入「、」同样打开原生命令面板；真实草稿未选中前保持「、」，选中命令后由原生流程替换为 `/…`（输入类命令 chip、技能引用）或按原生 `/` 消费（执行 / 弹窗类），Esc / 继续输入则保留「、」。包装 `inputTriggers` 会话控制器的 `track()`，只改送给检测器的等长影子草稿；卸载还原原型 | 是 | 是 |
 
 ### IDE 侧插件（JetBrains，不是 DSH 包）
 
@@ -104,7 +110,7 @@ dsh-ide-context/                # 特例：DSH 插件 + 配套的 IDE 侧 JetBra
 ## 常用命令
 
 ```powershell
-# 安装 / 卸载（可换包名：dsh-mcp-compat、dsh-version-control、dsh-recent-tps、dsh-trajectory-edit、dsh-context-optimize、dsh-ide-context）
+# 安装 / 卸载（可换包名：dsh-mcp-compat、dsh-version-control、dsh-recent-tps、dsh-trajectory-edit、dsh-context-optimize、dsh-ide-context、dsh-ime-compat）
 dsh plugin --profile web add "github:yzlin499/dsh-yzlin499-easy-plugins#path:/dsh-mcp-compat"
 dsh plugin --profile web remove dsh-mcp-compat
 
