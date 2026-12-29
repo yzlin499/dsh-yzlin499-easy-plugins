@@ -88,6 +88,39 @@ names that belong to **other** workspaces. Rules:
 - An unknown `cwd` (agent not bound to a session yet) is handled conservatively: all
   project-level tools are denied.
 
+### PTC session mode (`run_code`) compatibility
+
+Since DSH 0.4.1 a session may default to PTC mode (the `ptc` preset, where tools are called from
+`run_code` programs). A PTC root's `tools.getAll(agent)` returns only the `run_code` entry;
+registered MCP / plugin tools no longer show up in that root listing (a native root still lists
+them as before). This plugin adapts to both:
+
+- scope restrictions, default-off, per-workspace disable / enable, and session injection keep the
+  semantics above: `tools.restrict({ deny })` also applies to PTC program bindings (a denied tool
+  is missing from the SDK declarations and a program call fails); `run_code` is reserved and is
+  never passed to `restrict`.
+- "is this tool visible to the agent / should this MCP server be hidden from the system prompt"
+  now uses the root-independent `tools.getRegistration(name, agent)` (it honours `restrict` too).
+  Candidate names come from the unscoped global registry, persisted lists (default-off /
+  workspace disable-enable / session injection), and the binding names in the PTC `tools:sdk`
+  prompt section; an enabled server with at least one visible tool is **not** hidden.
+- the panel / settings card enumerate the agent's visible tools the same way, so MCP and
+  plugin-added system tools stay manageable; `run_code` is never listed as a plugin tool /
+  default-off entry.
+- native sessions (`standard` / custom native roots) keep the old code path unchanged.
+
+Known PTC limitations:
+
+- a PTC root cannot enumerate registrations directly, so candidate names accumulate from what was
+  seen: right after servers mount and before any prompt assembly, the panel may briefly miss
+  third-party plugin tools registered in the **preset scope** (the first assembly captures
+  `tools:sdk` and fills them in); MCP tools come from the unscoped global registry and are not
+  affected;
+- if a deployment also replaces the **unscoped** default root with PTC (the official desktop
+  0.4.1 `dsh-base` still mounts the native root), restrictions and panels rely on the seen
+  candidate catalog only, and the right-sidebar "Call" mode cannot execute `mcp__*` tools via
+  `ctx.tools.execute` because the root has no directly callable entries.
+
 ### Per-workspace tool gating: right-click a workspace → "MCP tools…"
 
 The panel manages **every tool visible in that workspace** — **including the user-level
@@ -185,7 +218,9 @@ Known boundaries:
   official `dsh-mcp-resources` `MCP resource servers` list and blanks the official
   `dsh-mcp-client` `mcp:<server>` instructions section. The server stays mounted; enabling or
   injecting it makes the name reappear on the next assembly. `tools.restrict` itself cannot
-  retract usage instructions other plugins inject into the system prompt.
+  retract usage instructions other plugins inject into the system prompt. Under a PTC session
+  the "all tools hidden" check goes through `tools.getRegistration` (see the PTC compatibility
+  section); an enabled server with any visible tool is not hidden.
 
 ### Right-sidebar "MCP manager": temporary injection and manual calls
 
@@ -221,7 +256,10 @@ How "Call" works:
   pollutes the session history.
 - execution runs **without an agent** (standalone service call), so it does not hit the
   per-agent `tools.restrict` — a workspace-hidden tool is exactly the one the model must
-  not see, and an agent-scoped call would be refused by our own restriction;
+  not see, and an agent-scoped call would be refused by our own restriction; in a PTC session
+  this path relies on the unscoped default root still being native (as in the official desktop
+  0.4.1), since an unscoped PTC root offers no directly callable `mcp__*` entry for
+  `ctx.tools.execute` and manual calls fail;
 - the result is rendered with the `dsh-mcp-compat.callTemplate` template
   (`{server}` / `{tool}` / `{args}` / `{result}`); the default looks like:
 

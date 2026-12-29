@@ -72,6 +72,32 @@ Codex 用户配置与 Claude Code 的 `~/.claude.json`（用户 + local 作用�
   并补一次限制同步，避免新工具绕过作用域。
 - `cwd` 未知（例如 agent 还没绑定会话）时按最保守处理：禁用全部项目级工具。
 
+### PTC 会话模式（`run_code`）兼容
+
+DSH 0.4.1 起会话默认可以是 PTC 模式（预设 `ptc`，工具在 `run_code` 程序里调用）。PTC 根的
+`tools.getAll(agent)` 只返回 `run_code` 入口，注册的 MCP / 插件工具不再出现在根列表里
+（native 根仍照旧列出）。插件对此做了适配：
+
+- 作用域限制、默认关、工作区禁用 / 启用、会话临时注入仍按上面的语义生效：限制层
+  `tools.restrict({ deny })` 对 PTC 程序里的绑定工具同样有效（被挡的工具不会出现在 SDK 声明里，
+  程序里调用也会失败）；`run_code` 是保留名，永远不交给 `restrict`。
+- 「某工具对 agent 是否可见 / 某 MCP 服务器是否要从系统提示词隐藏」改用与根无关的
+  `tools.getRegistration(name, agent)` 逐个判断（它同样尊重 `restrict`）。候选名来自 unscoped
+  全局注册表、持久化名单（默认关 / 工作区禁用启用 / 会话注入）与 PTC 系统提示词 `tools:sdk`
+  段里的绑定名；enabled 的服务器只要还有可见工具就**不会**被隐藏。
+- 面板 / 设置卡片用同样的方式枚举当前 agent 可见工具，MCP 与插件追加的系统工具照常管理；
+  `run_code` 不会列进「插件工具 / 默认关闭」清单。
+- native（`standard` / 自定义原生根）会话保持旧路径不变。
+
+PTC 下的已知限制：
+
+- PTC 根无法直接枚举注册表，候选名靠「见过」积累：服务器刚挂载、还没发生任何提示词组装前，
+  面板可能暂时列不全 **preset 作用域**里的第三方插件工具（首次组装抓到 `tools:sdk` 后补齐）；
+  MCP 工具来自 unscoped 全局注册表，不受影响；
+- 若整个部署把 **unscoped** 默认根也换成 PTC（官方桌面 0.4.1 的 `dsh-base` 仍挂 native 根），
+  插件只能依赖已见候选目录来算限制与面板，右侧栏「手动调用」也会因为没有可直接调用的根条目
+  而无法经 `ctx.tools.execute` 执行 `mcp__*` 工具。
+
 ### 工作区工具门控：右键工作区 → 「MCP 工具…」
 
 入口在侧边栏工作区行的右键 / 省略号菜单（官方 `workspace` 目标，order 200，落在
@@ -156,7 +182,8 @@ DSH 升级后新增的官方工具最坏情况是落进「插件工具」列表�
   官方 `dsh-mcp-resources` 的 `MCP resource servers` 列表里剔除，并清空官方
   `dsh-mcp-client` 的 `mcp:<server>` instructions 段。工具本身仍保持挂载，在面板里启用 /
   注入后下一次组装会重新出现；`tools.restrict` 本身管不到其他插件注入的 system prompt
-  使用说明。
+  使用说明。PTC 会话下判断「是否全部被挡」走 `tools.getRegistration`（见上方 PTC 兼容一节），
+  enabled 的服务器只要还有可见工具就不会被隐藏；
 
 ### 右侧栏「MCP 管理」面板：临时注入 / 手动调用
 
@@ -185,7 +212,9 @@ DSH 升级后新增的官方工具最坏情况是落进「插件工具」列表�
   （含参数与结果，错误也会标出），确认无误再点「发送到会话」；点「丢弃」什么都不会留下。
   这样「试参数」不会污染会话历史。
 - 执行时**不带 agent**（独立服务调用），因此不会撞上 per-agent 的 `tools.restrict`——
-  被工作区隐藏的工具恰恰是「模型不可见」的，如果走 agent 作用域会被自己挡掉；
+  被工作区隐藏的工具恰恰是「模型不可见」的，如果走 agent 作用域会被自己挡掉；PTC 会话下
+  这条路径依赖 unscoped 默认根仍是 native（官方桌面版如此），unscoped 根也是 PTC 的部署
+  下 `ctx.tools.execute` 没有可直接调用的 `mcp__*` 条目，手动调用会失败；
 - 结果按 `dsh-mcp-compat.callTemplate` 模板渲染（`{server}` / `{tool}` / `{args}` / `{result}`），
   默认模板形如：
 

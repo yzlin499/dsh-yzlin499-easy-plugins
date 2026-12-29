@@ -1,26 +1,31 @@
 # 注意：本文件的插件清单是**静态**的（不写 !!js 表达式）。
-# 官方 standard.patch.yml 里用到 !!js / baseUrl 的行（tool-bash、tool-pwsh、
-# skill-filesystem.customSkillDirs、tool-plugin-manager 的 disabled）在这里都换成了
-# 固定值：跨 bundle 求值 baseUrl/ctx 会失败，导致 preset 组合不完整、模式不出现。
-# 因此本 preset 目前按 Windows 布局写死（bash 关、pwsh 开）。跨平台需要改这几行。
+# 官方 ptc.patch.yml 里用到 !!js / baseUrl / ctx 的行（tool-bash、tool-pwsh、
+# skill-filesystem.customSkillDirs、tool-plugin-manager / tool-plugin-market 的
+# disabled）在这里都换成了固定值：跨 bundle 求值 baseUrl/ctx 会失败，导致 preset
+# 组合不完整、模式不出现。因此本 preset 目前按 Windows 布局写死（bash 关、pwsh 开），
+# 并固定启用官方按 profileContext 条件启用的两行；跨平台或无 profileContext 的
+# 组合需要改这几行。
 # 上下文优化模式（context-optimize）
 #
-# 声明一个新的 agent preset（模式），插件清单照抄官方 `standard` preset：
-#   <DSH_INSTALL_DIR>/node_modules/@deepseek-ai/dsh-web-app/presets/standard.patch.yml
-# 唯一的结构性差异在 `compaction` 分组：把 `@deepseek-ai/dsh-compaction-basic`
-# 换成 `dsh-context-optimize/compaction`（卡片式压缩后端）。
+# 继承官方 ptc（智能体）preset：插件清单照抄官方 ptc.patch.yml：
+#   <DSH_INSTALL_DIR>/node_modules/@deepseek-ai/dsh-web-app/presets/ptc.patch.yml
+# 唯一的结构性差异在 compaction 分组：把 compaction-basic 换成
+# dsh-context-optimize/compaction（卡片式压缩后端）。主 agent 在 PTC 根下
+# 通过 run_code 程序里的 tools.fold_context / tools.ask_folded /
+# tools.expand_folded 使用折叠工具。
 #
-# 升级 DSH 后请对照新版 standard.patch.yml 同步本文件（行 id 与插件名），
-# 否则新模式会落后于标准模式（例如少了新工具）。
+# 升级 DSH 后请对照新版 ptc.patch.yml 同步本文件（行 id 与插件名），
+# 否则新模式会落后于官方智能体模式（例如少了新工具或工具注册根）。
 #
 # 更糟的一种：官方把某个包改名/删除后，本文件仍引用旧包名，preset 组合会直接
 # 失败——「上下文优化」从模式选择器里彻底消失，而宿主侧 plugin_manager 仍报
 # 两行 active（看不出问题）。DSH 0.2.3-alpha.2 把 dsh-tool-office 改名为
-# dsh-tool-document 时就踩过这一次（0.6.0 及之前）。
-# `scripts/check-preset.mjs` 就是为此加的哨兵：它逐条解析本文件的插件名，
-# 并与官方 standard.patch.yml 的行 id 对照，改完 preset 记得跑一遍。
-# 2026-12-24 已对齐 DSH 0.4.0-alpha.1：新增 progress-updates 行；移除已下线的
-# delegation 分组与 workflow-ptc / tool-workflow，三个 subagent 行直接挂顶层。
+# dsh-tool-document 时就踩过一次；0.4.1-alpha.1 又把标准模式改名为传统模式、
+# 默认模式换成 ptc，旧 preset 因此少了 tool-registry-ptc / tool-cua。
+# scripts/check-preset.mjs 就是为此加的哨兵：它逐条解析本文件的插件名，
+# 并与官方 ptc.patch.yml 的行 id 对照，改完 preset 记得跑一遍。
+# 2026-12-29 已对齐 DSH 0.4.1-alpha.1 的 ptc：新增 tool-registry-ptc 与
+# tool-cua（exposedTool: cua）；compaction 仍由本插件替换。
 - insert:
     # Host 半侧：折叠账本 + /context-optimize/outline（侧边栏页的数据源）。
     # 放 Host 是因为它要对所有会话可见，而压缩后端只活在 context-optimize 模式的 realm 里。
@@ -31,7 +36,7 @@
       config:
         id: context-optimize
         name: 上下文优化
-        description: 标准模式，压缩后端换成「卡片折叠」：早期任务段折成一页卡片，可用 ask 追问、expand 还原。
+        description: 智能体模式（PTC），压缩后端换成「卡片折叠」：早期任务段折成一页卡片，可在 run_code 里用 tools.ask_folded / tools.expand_folded 追问或还原。
         order: 5
         plugins:
           - id: persona
@@ -54,8 +59,8 @@
           - id: tool-pwsh
             name: '@deepseek-ai/dsh-tool-pwsh'
             disabled: false
-          # 不写 config：官方 0.2.3-alpha.2 起 applyPatch 默认取 edit 的值，
-          # 写死 false 会让本模式少一个 apply_patch 工具（与 standard 不一致）。
+          # 不写 config：applyPatch 默认取 edit 的值，写死 false 会让本模式少一个
+          # apply_patch 工具（与官方 ptc 不一致）。
           - id: tool-fs
             name: '@deepseek-ai/dsh-tool-fs'
           - id: tool-fs-search
@@ -64,8 +69,17 @@
               sampleOverCapGlobResults: false
           - id: tool-jobs
             name: '@deepseek-ai/dsh-tool-jobs'
+          # 官方 ptc 把电脑操作暴露成 run_code 程序里的 tools.cua（exposedTool: cua），
+          # 不是传统模式里的直接工具 cua_run_code。
+          - id: tool-cua
+            name: '@deepseek-ai/dsh-tool-cua'
+            config:
+              exposedTool: cua
           - id: tool-schedule
             name: '@deepseek-ai/dsh-tool-schedule'
+          # 静态 preset 无法在这里求值官方 ptc 的 baseUrl 表达式来定位
+          # @deepseek-ai/dsh-agent-preset/skills；此处省略 customSkillDirs，
+          # 其余技能目录发现行为与默认值一致。
           - id: skill-filesystem
             name: '@deepseek-ai/dsh-skill-filesystem'
           - id: tool-skill
@@ -95,7 +109,7 @@
                     Make the plan decision-complete: state the goal and success criteria; group implementation changes by subsystem; identify public API, schema, and data-flow changes; cover edge cases, failure modes, tests, acceptance criteria, and explicit assumptions. Keep it concise enough to review but detailed enough that another engineer can implement it without making design decisions.
 
                     When ready, call exit_plan_mode with the complete plan markdown, starting with a # title. Make exit_plan_mode the only and final tool call in that assistant response: it presents the plan for approval, and implementation begins only in a later step after approval. Do not paste the final plan as a plain reply or ask "should I proceed?" through prose or ask_user_question. If review rejects it, incorporate the feedback and present again. If the review channel is unavailable or aborted, stay in plan mode and ask the user to switch modes manually; do not proceed with implementation.
-          # ── 与官方 standard 的唯一差异：压缩后端换成卡片折叠 ──
+          # ── 与官方 ptc 的唯一差异：压缩后端换成卡片折叠 ──
           - id: compaction
             name: cordis:group
             group: true
@@ -129,9 +143,6 @@
                   thresholdChars: 8192
                   headChars: 4096
                   tailChars: 1024
-          # DSH 0.4.0-alpha.1 起官方 standard 去掉了 delegation 分组
-          # （原来的 isolate.workflowEngine）和 workflow-ptc / tool-workflow 两个包，
-          # 三个 subagent 行直接挂在 plugins 顶层；这里照做。
           - id: tool-subagent-control
             name: '@deepseek-ai/dsh-tool-subagent-control'
             config:
@@ -159,8 +170,10 @@
             config:
               fetch: true
               searchTimeoutMs: 60000
-          # 官方 standard 自带 cordis_inspect（运行时自省）。本模式漏了它，
-          # 会话里就查不到服务/事件/插槽契约——补上以对齐 standard。
+          # PTC 工具根：run_code 是模型唯一可直接调用的入口，其他工具都作为
+          # 程序绑定（tools.*）暴露。0.4.1 起这是默认（智能体）模式的根。
+          - id: tool-registry-ptc
+            name: '@deepseek-ai/dsh-tool-registry-ptc'
           - id: tool-cordis
             name: '@deepseek-ai/dsh-tool-cordis'
           - id: present
@@ -170,9 +183,11 @@
           # 会直接失败，整个模式消失。
           - id: tool-document
             name: '@deepseek-ai/dsh-tool-document'
+          # 官方 ptc 按 profileContext 条件启用；静态 preset 固定启用（Web/Desktop
+          # 均有 profileContext）。无 profileContext 的组合请改为 disabled: true。
           - id: tool-plugin-manager
             name: '@deepseek-ai/dsh-plugin-manager/tools'
-            disabled: true
+            disabled: false
           - id: tool-plugin-market
             name: '@deepseek-ai/dsh-plugin-market/tools'
-            disabled: true
+            disabled: false

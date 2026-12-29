@@ -1,11 +1,21 @@
 # dsh-context-optimize — Context Optimize mode
 
 Adds a new **agent mode** (preset) to DSH: `上下文优化` / Context Optimize. It inherits
-every plugin of the shipped `standard` preset and replaces only the **compaction
+every plugin of the shipped `ptc` (PTC / agent mode) preset and replaces only the **compaction
 backend**: instead of an eight-section prose summary, an earlier span of history is
 folded into a **single card** that the model can ask about, expand, and actually read back.
+The main agent calls `tools.fold_context` / `tools.ask_folded` / `tools.expand_folded`
+inside `run_code` programs and prints their results with `inspect(...)`.
 
-> Status: **v0.6.4**. 0.6.4 follows the pressure-formula change in DSH
+> Status: **v0.7.0**. 0.7.0 follows DSH `0.4.1-alpha.1`: the default session mode is
+> now `ptc` (agent mode, programmatic tool calls via `run_code`), and the standard
+> mode was renamed to legacy and is no longer the default. This mode now inherits
+> the shipped `ptc.patch.yml` directly (not `standard`): it gains `tool-registry-ptc`
+> and `tool-cua` (`exposedTool: cua`), calls the fold tools as `tools.*` inside
+> `run_code` and prints results with `inspect(...)`, and its compaction gate also
+> counts the PTC nested call event `tool/ptc-dispatch-start`.
+>
+> 0.6.4 follows the pressure-formula change in DSH
 > `0.4.0-alpha.2`: the official engine now uses
 > `threshold = floor(min(W × thresholdRatio, W − headroomTokens))` (**no longer
 > deducting the request output cap**), defaults to `0.9 / 32768`, and adds a check
@@ -35,7 +45,7 @@ folded into a **single card** that the model can ask about, expand, and actually
 
 ## Compatibility (read this first after a DSH upgrade)
 
-This plugin declares an **agent preset** that lists the shipped `standard` preset's
+This plugin declares an **agent preset** that lists the shipped `ptc` (agent mode) preset's
 plugins row by row. When DSH renames or removes one of those packages, the row becomes
 a dead reference — and it fails **silently**:
 
@@ -56,12 +66,22 @@ What `0.6.1` changes (checked against DSH `0.3.0-rc.1`'s `standard.patch.yml`):
 | `tool-cordis` | **added**: the shipped standard preset includes `cordis_inspect` (runtime inspection of services, events and slot contracts) and this mode was missing it |
 | `tool-fs` | **drops** `applyPatch: false`: since DSH `0.2.3-alpha.2` `applyPatch` defaults to `edit`, so pinning it to `false` cost this mode the `apply_patch` tool |
 
+**0.7.0 aligns with DSH `0.4.1-alpha.1`'s `ptc.patch.yml`**:
+
+| Item | Change |
+|---|---|
+| Base | `standard` → `ptc` (agent mode): `tool-registry-ptc` is added and the only direct tool left for the model is `run_code`; no native tool root is mounted |
+| `tool-cua` | Added with `config.exposedTool: cua` (it is `tools.cua` in PTC programs; `cua_run_code` was the direct tool of the legacy mode) |
+| Fold tools | `fold_context` / `ask_folded` / `expand_folded` are PTC program bindings called as `await tools.<name>({...})` and printed with `inspect(...)`; `output.render` content is what `inspect` shows |
+| Gate | `minToolStepsBetweenFolds` counts both `tool/call` (including outer `run_code`) and `tool/ptc-dispatch-start` (nested `tools.*` calls) |
+| `tool-plugin-manager` / `tool-plugin-market` | Shipped `ptc` enables them conditionally on `profileContext`; the static preset pins `disabled: false` (Web/Desktop always have `profileContext`) |
+
 After a DSH upgrade, run the sentinel (it relaunches itself under Electron, because only
 Electron's `fs` can read `app.asar`):
 
 ```powershell
 cd dsh-context-optimize
-npm run check:preset     # resolves every preset package name and diffs row ids against the shipped standard.patch.yml
+npm run check:preset     # resolves every preset package name and diffs row ids / tool-cua config against the shipped ptc.patch.yml
 npm run check:compaction # instantiates the real official BasicCompactionEngine and checks keys, retainTail, pressure threshold and summary-room rules
 ```
 
@@ -153,24 +173,34 @@ What the mode tells the model lives in [`prompts/fold-mode.md`](prompts/fold-mod
 - the plugin reads that file at startup and registers it as **one system-prompt section**
   (order right after persona, name `context-optimize:fold-mode`);
 - edit the Markdown to change wording, add rules, or translate it; reload/reinstall afterwards;
-- an empty file registers nothing (the mode degrades to the standard prompt);
+- an empty file registers nothing (this mode's fold prompt is omitted and only the PTC default prompt remains);
 - registration is visible on the sidebar endpoint as
   `prompt: {"loaded":true,"order":…,"chars":…}`.
 
-## Agent tools
+## The three fold tools (called inside `run_code` under PTC)
+
+Under PTC the model can call only `run_code` directly. These three tools are program
+bindings called as `await tools.<name>({...})`; print their results with `inspect(...)`
+so the model sees them (pass `{}` when there are no arguments):
+
+```ts
+const r = await tools.ask_folded({ spanId: 'sp_xxxxxxxx', question: 'What failed back then?' }); inspect(r)
+const p = await tools.expand_folded({ spanId: 'sp_xxxxxxxx', offset: 0, limit: 6000 }); inspect(p)
+inspect(await tools.fold_context({}))
+```
 
 | Tool | What it does | When |
 |---|---|---|
-| `fold_context` | Queue a fold of the oldest span (applies **next step**) | after many consecutive tool calls, when context has grown |
-| `ask_folded` | Ask a folded span a question → answer / confidence / what it still needs | **first choice**: cheap, keeps the raw text out of the context |
-| `expand_folded` | Read back the archived text (`offset`/`limit` paging) | fallback when asking fails |
+| `tools.fold_context` | Queue a fold of the oldest span (applies **next step**) | after many consecutive tool calls, when context has grown |
+| `tools.ask_folded` | Ask a folded span a question → answer / confidence / what it still needs | **first choice**: cheap, keeps the raw text out of the context |
+| `tools.expand_folded` | Read back the archived text (`offset`/`limit` paging) | fallback when asking fails |
 
 Three hard rules in this release:
 
 1. **The text must actually reach the model.** The host contract for `output.render()` says it
-   is the *"pure projection … to Native/model content"* — so `render` now returns the `text` /
-   `answer` payload. v0.5.0 returned only "archived text (0–24 / 24 chars)", which made retrieval
-   a no-op.
+   is the *"pure projection … to Native/model content"*; under PTC `inspect(...)` shows that
+   render content, and the binding also returns structured fields (`text` / `answer` / `message`).
+   v0.5.0 returned only "archived text (0–24 / 24 chars)", which made retrieval a no-op.
 2. **Session ownership comes from `exec.agent` only.** Without it the call fails loudly instead
    of falling back to the most recently active session (which read the wrong archive).
 3. **Cross-restart retrieval.** Archive = memory + `index.json` / `<spanId>.txt` under
@@ -229,7 +259,7 @@ history the backend itself recorded (`CompactionResult.shadowedTokenCount` / `sh
 client-side guess. Unknown values render as `—`.
 
 - The page **checks the session's mode first**: only the Context Optimize mode shows an outline; other
-  modes show a single `Mode: standard` line plus one sentence (the host reads `agentPreset` from the
+  modes show a single `Mode: <id>` line plus one sentence (the host reads `agentPreset` from the
   session header and treats a missing value as non-optimize).
 - Without `dsh-better-sidebar` the page is not mounted at all (the composer-dock fallback is gone).
 - the client half does not hot-reload unless `pnpm run dev:web` is running — **refresh the page**.
@@ -278,7 +308,7 @@ On the `context-optimize-compaction` row in `cordis.patch.yml`:
 | `maxTokens` | `2000` | Card output cap (a card is far smaller) |
 | `cardBudgetTokens` | `400` | Card render budget; detail is dropped in a fixed order above it |
 | `locale` | `zh` | Card language: `zh` / `en` |
-| `retrievalTools` | `true` | Render the "Retrieve" section (needs `ask_folded` / `expand_folded`) |
+| `retrievalTools` | `true` | Render the "Retrieve" section (needs `tools.ask_folded` / `tools.expand_folded`) |
 | `persist` | `true` | Write the disk archive; `false` keeps memory only (tests) |
 | `spansRoot` | `''` | Archive root; empty derives it from `DSH_HOME` |
 

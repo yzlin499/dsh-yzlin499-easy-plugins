@@ -29,7 +29,7 @@ dsh plugin --profile web add "github:yzlin499/dsh-yzlin499-easy-plugins#path:/ds
 
 | 时机 | 动作 |
 |---|---|
-| 每次**用户**发消息（含 steer） | 查当前 agent 可见工具里有没有 `*__execute_tool`；没有 → 什么都不做 |
+| 每次**用户**发消息（含 steer） | 按候选名查当前 agent 的注册表里有没有可见的 `*__execute_tool`（native / PTC 会话模式通用）；没有 → 什么都不做 |
 | 有 | 用 `execute_tool` 调 `ide_get_editor_state --includeSelectionText … --maxSelectionChars …`，项目路径取会话工作区的 `cwd` |
 | 调用失败/超时/无活动编辑器 | 不注入 |
 | 成功 | 拿返回 JSON 里的 `signature` 和**上次注入的**比：相同 → 不注入；不同 → 追加一条上下文消息 |
@@ -76,7 +76,7 @@ dsh plugin --profile web add "github:yzlin499/dsh-yzlin499-easy-plugins#path:/ds
 
 - 钩子：`agent/pre-step`。先 `await next()` 拿官方决策，再决定要不要往 `messages` 追加一条。
 - 「每次用户消息只跑一次」：pre-step 的 `payload.messages` 就是**本步从 inbox 认领的用户消息**；里面没有非本插件产出的消息（同一轮的后续 step、纯工具续跑）就直接跳过，steer 消息同样能被识别。
-- 「工作区门控」：工具可见性用 `ctx.tools.getAll(agent)`（agent 就是作用域键；DSH 0.3.0 起旧 `definitions` 已移除）查，**不回退全局视图**；`dsh-mcp-compat` 对非本工作区的 MCP 工具做了 `restrict`，所以别的项目看不到 `execute_tool`，也就不会调 IDE。
+- 「与工具根无关地发现路由工具」：DSH 0.4.1 默认的 PTC 会话模式下，`ctx.tools.getAll(agent)` 只返回 `run_code`，真正的工具是 program bindings。插件改为按候选名调用 `ctx.tools.getRegistration(name, agent)` 查注册表——它与工具根无关（native / PTC 都有效），且尊重 agent 作用域的 `restrict`。候选名是 `execute_tool` 与 `mcp__<server>__execute_tool`；server 名来自官方 `mcpManager.list()` 以及会话工作区（cwd 及其上级目录）项目级 MCP 配置（`.mcp.json`、`opencode.json(c)`、`.cursor/mcp.json`、`.codex/config.toml`，即 `dsh-mcp-compat` 挂载服务器的来源）。配置只用于生成候选名，**可见性完全由 `getRegistration` 判定**：`dsh-mcp-compat` 对非本工作区的 MCP 工具做了 `restrict`，被挡掉或不存在的名字查不到，别的项目也就不会调 IDE。
 - 「项目匹配」：调用时把会话工作区 `cwd` 当 `rootFolder` 传给路由；**回来后再比一次** IDE 报的 `project.path` 与 `cwd`（归一化反斜杠/大小写/尾斜杠），对不上就不注入。IDE 开着别的项目时宁可不发。
 - 「不发工具调用日志」：直接调 `definition.execute(args, exec)`（MCP 工具的 execute 就是一次 `client.callTool`），**不进** `ctx.tools.execute` 的流水线——不会在会话里留下 `tool/call` + `tool/result`，也不会触发审批弹窗。
 - 失败全部降级：任何异常只记日志、本轮不注入，绝不打断用户这一轮。
@@ -87,6 +87,7 @@ dsh plugin --profile web add "github:yzlin499/dsh-yzlin499-easy-plugins#path:/ds
 - 只在「有活动文本编辑器」时注入；打开的是图片/设置页时跳过。
 - 路由工具的入参名是从它自己的 schema 里读的（Rider 是 `rootFolder`，原生 IDE 是 `projectPath`），不写死。
 - MCP 连接本身失效时（例如 IDE 重启后 streamable-http 会话过期）调用会失败，此时**不注入**——需要重连 MCP（`mcp_reconnect` 或重载 `dsh-mcp-compat`）。
+- 候选 server 名只覆盖官方 `mcpManager` 里的服务器和工作区项目级配置文件里能读到的服务器；如果某个路由工具是通过其它非标准方式注册的、名字又不在这两类来源里，则不会被发现（不会误调用，只是静默跳过）。
 
 ## License
 

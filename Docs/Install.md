@@ -12,8 +12,7 @@
 | `dsh-mcp-compat` | 自动读取工作区根目录的标准 MCP 配置（项目级：`.mcp.json` / `opencode.json` / `.cursor/mcp.json` / `.codex/config.toml`）并连接；用户级配置由官方 Connectors 页管理 | `dsh plugin --profile web add "github:yzlin499/dsh-yzlin499-easy-plugins#path:/dsh-mcp-compat"` |
 | `dsh-version-control` | 官方 `ui-sidebar-right` 侧边栏里的 Git / SVN 版本控制 | `dsh plugin --profile web add "github:yzlin499/dsh-yzlin499-easy-plugins#path:/dsh-version-control"` |
 | `dsh-recent-tps` | 会话统计面板加一行「最近 30 秒速度」（官方读数与样式原样保留） | `dsh plugin --profile web add "github:yzlin499/dsh-yzlin499-easy-plugins#path:/dsh-recent-tps"` |
-| `dsh-trajectory-edit` | 轨迹面板右键：编辑 / 自动清理某条记录（帧级日志手术，备份 + 复读校验 + 回滚）。**维护中**：只修 bug、不接新需求 | `dsh plugin --profile web add "github:yzlin499/dsh-yzlin499-easy-plugins#path:/dsh-trajectory-edit"` |
-| `dsh-context-optimize` | 「上下文优化」会话模式（继承官方 `standard`）：压缩后端换成卡片折叠 + 折叠准入，主 agent 得到 `fold_context` / `ask_folded` / `expand_folded`，侧边栏一页「上下文大纲」 | `dsh plugin --profile web add "github:yzlin499/dsh-yzlin499-easy-plugins#path:/dsh-context-optimize"` |
+| `dsh-context-optimize` | 「上下文优化」会话模式（继承官方 `ptc` 智能体模式）：压缩后端换成卡片折叠 + 折叠准入，主 agent 在 `run_code` 里通过 `tools.fold_context` / `tools.ask_folded` / `tools.expand_folded` 使用折叠工具，侧边栏一页「上下文大纲」 | `dsh plugin --profile web add "github:yzlin499/dsh-yzlin499-easy-plugins#path:/dsh-context-optimize"` |
 | `dsh-ide-context` | IDE 上下文注入：每次发消息时经 IDE 的 `execute_tool` 路由取编辑器状态，`signature` 变了才注入（需要 IDE 侧装 `ide-mcp-tools` 且当前项目配了 MCP） | `dsh plugin --profile web add "github:yzlin499/dsh-yzlin499-easy-plugins#path:/dsh-ide-context"` |
 | `dsh-ime-compat` | 中文输入法兼容：在原生 `/` 能触发的位置输入「、」同样拉起命令面板；选中命令后才由原生流程替换为 `/…`（或按原生 `/` 消费），没选保留「、」 | `dsh plugin --profile web add "github:yzlin499/dsh-yzlin499-easy-plugins#path:/dsh-ime-compat"` |
 
@@ -38,7 +37,6 @@ dsh plugin --profile web add "github:yzlin499/dsh-yzlin499-easy-plugins#path:/ds
 dsh plugin --profile web remove dsh-mcp-compat
 dsh plugin --profile web remove dsh-version-control
 dsh plugin --profile web remove dsh-recent-tps
-dsh plugin --profile web remove dsh-trajectory-edit
 dsh plugin --profile web remove dsh-context-optimize
 dsh plugin --profile web remove dsh-ide-context
 dsh plugin --profile web remove dsh-ime-compat

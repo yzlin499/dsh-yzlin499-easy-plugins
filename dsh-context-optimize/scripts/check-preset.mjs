@@ -4,7 +4,7 @@
 //
 // 为什么需要它：
 //   本插件的 `cordis.patch.yml` 声明了一个 agent preset，里面**逐行列出**官方
-//   `standard` preset 的插件。DSH 把某个包改名 / 删除后，这一行就成了死引用，
+//   官方 `ptc`（智能体）preset 的插件。DSH 把某个包改名 / 删除后，这一行就成了死引用，
 //   而失败方式极其安静：
 //     · preset 组合直接失败 →「上下文优化」从模式选择器里彻底消失；
 //     · 宿主侧 `plugin_manager` 仍报 `context-optimize-host` /
@@ -13,10 +13,11 @@
 //   0.6.0 及之前就踩过一次：DSH 0.2.3-alpha.2 把 `@deepseek-ai/dsh-tool-office`
 //   改名为 `@deepseek-ai/dsh-tool-document`，preset 里还是旧名字，整个模式消失。
 //
-// 它检查三件事：
+// 它检查四件事：
 //   1. preset 里每个插件 `name` 都能在**当前安装**里找到包目录；
-//   2. 官方 `standard.patch.yml` 的行 id 一个都不少（没有落后于 standard）；
-//   3. 没有 standard 之外、又没写进 ALLOWED_ONLY_HERE 的多余行。
+//   2. 官方 `ptc.patch.yml` 的行 id 一个都不少（没有落后于 ptc）；
+//   3. 没有 ptc 之外、又没写进 ALLOWED_ONLY_HERE 的多余行；
+//   4. 官方 ptc 里配置不动但语义关键的字段（tool-cua.exposedTool）已对齐。
 //
 // 用法：
 //   node scripts/check-preset.mjs
@@ -36,11 +37,11 @@ const HERE = dirname(fileURLToPath(import.meta.url))
 const PACKAGE_ROOT = resolve(HERE, '..')
 const PATCH_FILE = join(PACKAGE_ROOT, 'cordis.patch.yml')
 
-/** 官方 standard 之外、本 preset 允许存在的行（自己的 Host 行 + 压缩后端替换）。 */
+/** 官方 ptc 之外、本 preset 允许存在的行（自己的 Host 行 + 压缩后端替换）。 */
 const ALLOWED_ONLY_HERE = new Set(['context-optimize-host', 'context-optimize-compaction'])
 
 /**
- * 本 preset **故意替换**掉的官方行：standard 的 id → 本 preset 的 id。
+ * 本 preset **故意替换**掉的官方行：ptc 的 id → 本 preset 的 id。
  * 这是本插件唯一的结构性差异（压缩后端换成卡片折叠）。
  */
 const REPLACED_ROWS = new Map([['compaction-basic', 'context-optimize-compaction']])
@@ -106,7 +107,7 @@ if (installDir === null) {
 
 /** `…/node_modules`：包名相对这里解析。 */
 const nodeModulesRoot = resolve(installDir, '..', '..')
-const STANDARD_PRESET = join('@deepseek-ai', 'dsh-web-app', 'presets', 'standard.patch.yml')
+const PTC_PRESET = join('@deepseek-ai', 'dsh-web-app', 'presets', 'ptc.patch.yml')
 
 const readIfPresent = (file) => (existsSync(file) ? readFileSync(file, 'utf8') : null)
 
@@ -122,6 +123,7 @@ const readIfPresent = (file) => (existsSync(file) ? readFileSync(file, 'utf8') :
 function scanRows(text) {
   const rows = []
   let pendingId = null
+  let lastRow = null
   for (const raw of text.split(/\r?\n/)) {
     const line = raw.replace(/#.*$/u, '').trimEnd()
     if (line.trim().length === 0) continue
@@ -133,7 +135,8 @@ function scanRows(text) {
     }
     const nameMatch = /^\s*name:\s*(.+)$/u.exec(line)
     if (nameMatch !== null && pendingId !== null) {
-      rows.push({ id: pendingId, name: unquote(nameMatch[1]), disabled: false })
+      rows.push({ id: pendingId, name: unquote(nameMatch[1]), disabled: false, exposedTool: null })
+      lastRow = rows[rows.length - 1]
       pendingId = null
       continue
     }
@@ -141,6 +144,8 @@ function scanRows(text) {
     if (disabledMatch !== null && rows.length > 0) {
       rows[rows.length - 1].disabled = /^true$/iu.test(unquote(disabledMatch[1]))
     }
+    const exposedMatch = /^\s*exposedTool:\s*(.+)$/u.exec(line)
+    if (exposedMatch !== null && lastRow !== null) lastRow.exposedTool = unquote(exposedMatch[1])
   }
   return rows
 }
@@ -171,10 +176,10 @@ if (patchText === null) {
   process.exit(1)
 }
 
-const standardPath = join(nodeModulesRoot, STANDARD_PRESET)
-const standardText = readIfPresent(standardPath)
+const ptcPath = join(nodeModulesRoot, PTC_PRESET)
+const ptcText = readIfPresent(ptcPath)
 const rows = scanRows(patchText)
-const standardRows = standardText === null ? [] : scanRows(standardText)
+const ptcRows = ptcText === null ? [] : scanRows(ptcText)
 const problems = []
 
 // 3a. 每个插件名都要能解析（本插件自己的行除外）
@@ -185,36 +190,52 @@ for (const row of rows) {
   if (reason !== null) problems.push(`preset 行 "${row.id}" 引用的包不存在：${row.name} —— ${reason}`)
 }
 
-if (standardText === null) {
-  problems.push(`读不到官方 standard preset：${standardPath}`)
+if (ptcText === null) {
+  problems.push(`读不到官方 ptc preset：${ptcPath}`)
 } else {
-  // 3b. 官方 standard 的行 id 一个都不能少（故意替换掉的行算「在」）
+  // 3b. 官方 ptc 的行 id 一个都不能少（故意替换掉的行算「在」）
   const here = new Set(rows.map((row) => row.id))
-  for (const row of standardRows) {
-    if (row.id === 'preset-standard') continue
+  for (const row of ptcRows) {
+    if (row.id === 'preset-ptc') continue
     if (REPLACED_ROWS.has(row.id)) {
       const replacement = REPLACED_ROWS.get(row.id)
-      if (!here.has(replacement)) problems.push(`替换行缺失：standard 的 "${row.id}" 应由 "${replacement}" 顶替，但后者不在 preset 里`)
+      if (!here.has(replacement)) problems.push(`替换行缺失：ptc 的 "${row.id}" 应由 "${replacement}" 顶替，但后者不在 preset 里`)
       continue
     }
-    if (!here.has(row.id)) problems.push(`落后于 standard：缺少行 "${row.id}"（${row.name}）`)
+    if (!here.has(row.id)) problems.push(`落后于 ptc：缺少行 "${row.id}"（${row.name}）`)
   }
-  // 3c. 不能出现 standard 里没有、也没注明的行
-  const official = new Set(standardRows.map((row) => row.id))
+  // 3c. 不能出现 ptc 里没有、也没注明的行
+  const official = new Set(ptcRows.map((row) => row.id))
   const replacements = new Set(REPLACED_ROWS.values())
   for (const row of rows) {
     if (official.has(row.id) || ALLOWED_ONLY_HERE.has(row.id) || replacements.has(row.id)) continue
     if (row.id === 'preset-context-optimize') continue
-    problems.push(`preset 有 standard 之外的行 "${row.id}"（${row.name}）；确属故意请加进 ALLOWED_ONLY_HERE`)
+    problems.push(`preset 有 ptc 之外的行 "${row.id}"（${row.name}）；确属故意请加进 ALLOWED_ONLY_HERE`)
+  }
+  // 3d. 配置级同步：ptc 的 tool-cua 用 exposedTool: cua（run_code 里调用 tools.cua），
+  // 绝不能沿用传统模式的 cua_run_code；静态 preset 也不能把 profileContext 条件行
+  // 永久关掉（Web/Desktop 官方 ptc 会启用它们）。
+  const hereById = new Map(rows.map((row) => [row.id, row]))
+  const officialCua = ptcRows.find((row) => row.id === 'tool-cua')
+  const hereCua = hereById.get('tool-cua')
+  if (officialCua?.exposedTool !== null && officialCua?.exposedTool !== undefined) {
+    if (hereCua?.exposedTool !== officialCua.exposedTool) {
+      problems.push(`tool-cua 配置落后于 ptc：exposedTool 应为 ${officialCua.exposedTool}，实际是 ${hereCua?.exposedTool ?? '(缺失)'}`)
+    }
+  }
+  for (const id of ['tool-plugin-manager', 'tool-plugin-market']) {
+    if (hereById.get(id)?.disabled === true) {
+      problems.push(`"${id}" 不应固定 disabled: true：官方 ptc 按 profileContext 条件启用`)
+    }
   }
 }
 
 // ── 4. 报告 ──────────────────────────────────────────────────────────────
 console.log(`[dsh-context-optimize] preset 对照（DSH ${versionLabel()}）`)
-console.log(`  preset 行数 ${rows.length} / standard 行数 ${standardRows.length}`)
+console.log(`  preset 行数 ${rows.length} / ptc 行数 ${ptcRows.length}`)
 
 if (problems.length === 0) {
-  console.log('PASS  preset 可组合：插件名全部可解析，行 id 未落后于 standard。')
+  console.log('PASS  preset 可组合：插件名全部可解析，行 id 与 tool-cua 配置均未落后于 ptc。')
   process.exit(0)
 }
 for (const problem of problems) console.log(`FAIL  ${problem}`)

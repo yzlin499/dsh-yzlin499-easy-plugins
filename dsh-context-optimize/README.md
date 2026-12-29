@@ -1,10 +1,19 @@
 # dsh-context-optimize —— 上下文优化模式
 
 给 DSH 增加一个新的**会话模式**（agent preset）：`上下文优化`。它继承官方
-`standard` 模式的全部插件，只把**压缩后端**换掉——历史不再被压成一段
+`ptc`（智能体 / PTC）模式的全部插件，只把**压缩后端**换掉——历史不再被压成一段
 官方八段摘要，而是折成**一页卡片**，卡片可以问、可以展开，原文取回得到。
+主 agent 在 PTC 根下通过 `run_code` 程序里的 `tools.fold_context` /
+`tools.ask_folded` / `tools.expand_folded` 使用折叠工具，返回值用 `inspect(...)` 查看。
 
-> 状态：**v0.6.4**。0.6.4 跟进 DSH `0.4.0-alpha.2` 的压缩压力公式变化：官方改为
+> 状态：**v0.7.0**。0.7.0 跟进 DSH `0.4.1-alpha.1`：官方默认会话模式改为 `ptc`
+> （智能体模式，`run_code` 程序化调用工具），标准模式改名为传统模式且不再是默认。
+> 本模式改为**直接继承官方 `ptc.patch.yml`**（不再继承 `standard`）：新增
+> `tool-registry-ptc` 与 `tool-cua`（`exposedTool: cua`），折叠工具改为在
+> `run_code` 里调用 `tools.*` 并用 `inspect(...)` 输出；压缩准入同时统计 PTC
+> 嵌套工具调用事件 `tool/ptc-dispatch-start`。
+>
+> 0.6.4 跟进 DSH `0.4.0-alpha.2` 的压缩压力公式变化：官方改为
 > `threshold = floor(min(W × thresholdRatio, W − headroomTokens))`（**不再扣请求输出上限**），
 > 官方默认改为 `0.9 / 32768`，并新增「未配置 `summarizationProvider` 时，触发阈值之上必须留够
 > `minSummaryTokens` 摘要输出」的校验。本包显式传 `0.25 / 65536`，阈值仍为 `min(W×25%, W−64K)`
@@ -26,7 +35,7 @@
 
 ## 兼容性（DSH 升级后先看这里）
 
-本插件声明的是一个 **agent preset**，里面逐行列出官方 `standard` 模式的插件。
+本插件声明的是一个 **agent preset**，里面逐行列出官方 `ptc`（智能体）模式的插件。
 DSH 把某个包改名 / 删除后，这一行就成了死引用，而失败方式**极其安静**：
 
 - 「上下文优化」从模式选择器里彻底消失；
@@ -44,11 +53,21 @@ DSH 把某个包改名 / 删除后，这一行就成了死引用，而失败方�
 | `tool-cordis` | **新增**：官方 standard 自带 `cordis_inspect`（运行时自省服务 / 事件 / 插槽契约），本模式之前漏了 |
 | `tool-fs` | **去掉** `applyPatch: false`：官方 `0.2.3-alpha.2` 起 `applyPatch` 默认取 `edit` 的值，写死 `false` 会让本模式少一个 `apply_patch` 工具 |
 
+**0.7.0 对齐 DSH `0.4.1-alpha.1` 的 `ptc.patch.yml`**：
+
+| 项 | 变化 |
+|---|---|
+| 基座 | 从官方 `standard` 改为 `ptc`（智能体模式）：`tool-registry-ptc` 新增，模型直接工具只剩 `run_code`；不再挂 native 工具根 |
+| `tool-cua` | 新增，`config.exposedTool: cua`（PTC 程序里是 `tools.cua`；传统模式才是直接工具 `cua_run_code`） |
+| 折叠工具 | `fold_context` / `ask_folded` / `expand_folded` 作为 PTC program bindings，通过 `await tools.<name>({...})` 调用并用 `inspect(...)` 输出；`output.render` 内容由 `inspect` 展示 |
+| 准入闸门 | `minToolStepsBetweenFolds` 同时统计 `tool/call`（含外层 `run_code`）与 `tool/ptc-dispatch-start`（程序内 `tools.*` 调用） |
+| `tool-plugin-manager` / `tool-plugin-market` | 官方 `ptc` 按 `profileContext` 条件启用；静态 preset 固定 `disabled: false`（Web/Desktop 均有 `profileContext`） |
+
 升级 DSH 后请跑一遍哨兵（会自己用 Electron 重新拉起，因为 `app.asar` 只有 Electron 的 fs 读得到）：
 
 ```powershell
 cd dsh-context-optimize
-npm run check:preset     # 逐条解析 preset 插件名 + 与官方 standard.patch.yml 对照行 id
+npm run check:preset     # 逐条解析 preset 插件名 + 与官方 ptc.patch.yml 对照行 id / tool-cua 配置
 npm run check:compaction # 用真实官方 BasicCompactionEngine 实例化，核对配置键、retainTail、压力阈值与摘要输出空间规则
 ```
 
@@ -101,7 +120,7 @@ dsh plugin --profile web add "github:yzlin499/dsh-yzlin499-easy-plugins#path:/ds
 
 ## 使用
 
-1. 新建会话 → 切到「上下文优化」模式。
+1. 新建会话 → 切到「上下文优化」模式（继承官方 PTC 智能体模式，工具在 `run_code` 程序里调用）。
 2. 正常干活。token 压力上来时，历史里的早期任务段会被折成一页卡片。
 3. `/compact` 仍然可用（官方命令，走同一个后端）。
 4. `/fold-tree [关注点]` 主动折一次，并派一个新 agent 诊断整棵折叠树（见下）。
@@ -151,22 +170,32 @@ dsh plugin --profile web add "github:yzlin499/dsh-yzlin499-easy-plugins#path:/ds
 - 插件启动时读这个文件，注册成**系统提示词的一段**（order 紧跟 persona 之后，名字
   `context-optimize:fold-mode`）；
 - 想改措辞 / 加规则 / 换语言，直接编辑这个 md，然后重载或重装插件；
-- 文件为空 → 不注册（模式退化成标准提示词）；
+- 文件为空 → 不注册（本模式的折叠提示词退化成只有 PTC 默认提示词）；
 - 是否注册成功看侧栏接口的 `prompt` 字段：`{"loaded":true,"order":…,"chars":…}`。
 
-## 主 agent 的三个工具
+## 主 agent 的三个折叠工具（PTC 里通过 `run_code` 调用）
+
+在 PTC 模式下模型只能直接调用 `run_code`；这三个工具是程序里的绑定，用
+`await tools.<name>({...})` 调用，并用 `inspect(...)` 把返回值输出到模型可见的输出里（没有参数也要传 `{}`）：
+
+```ts
+const r = await tools.ask_folded({ spanId: 'sp_xxxxxxxx', question: '当时报了什么错？' }); inspect(r)
+const p = await tools.expand_folded({ spanId: 'sp_xxxxxxxx', offset: 0, limit: 6000 }); inspect(p)
+inspect(await tools.fold_context({}))
+```
 
 | 工具 | 作用 | 什么时候用 |
 |---|---|---|
-| `fold_context` | 请求把最早一段历史折成卡片（**下一步**生效） | 连续做了很多工具调用、上下文明显变长时 |
-| `ask_folded` | 向某段折叠提问，返回结论 / 置信度 / 还需要什么 | **首选**：便宜，且不把原文灌回上下文 |
-| `expand_folded` | 取回该段的归档原文（可 `offset`/`limit` 分段） | ask 问不出来时的兜底 |
+| `tools.fold_context` | 请求把最早一段历史折成卡片（**下一步**生效） | 连续做了很多工具调用、上下文明显变长时 |
+| `tools.ask_folded` | 向某段折叠提问，返回结论 / 置信度 / 还需要什么 | **首选**：便宜，且不把原文灌回上下文 |
+| `tools.expand_folded` | 取回该段的归档原文（可 `offset`/`limit` 分段） | ask 问不出来时的兜底 |
 
 三件事在这一版被当作硬约束：
 
 1. **原文必须真的到模型面前。** 宿主契约里 `output.render()` 的返回值就是模型能看到的
-   全部内容（"Pure projection … to Native/model content"），所以 `render` 现在会把
-   `text` / `answer` 一并交出去——0.5.0 只吐了「以下是…（0–24 / 24 字）」，取回等于没做。
+   全部内容（"Pure projection … to Native/model content"）；PTC 下 `inspect(...)` 展示的
+   正是这份 render 内容，同时绑定也返回结构化字段（`text` / `answer` / `message`）。
+   0.5.0 只吐了「以下是…（0–24 / 24 字）」，取回等于没做。
 2. **会话归属只认 `exec.agent`。** 拿不到就明确失败，绝不回退到"最近活跃会话"
    （那会读错归档、把折叠排进别的会话）。
 3. **跨重启可读回。** 归档 = 内存 + `~/.dsh/storages/context-optimize/spans/<session>/`
@@ -201,7 +230,7 @@ dsh plugin --profile web add "github:yzlin499/dsh-yzlin499-easy-plugins#path:/ds
 **不是**客户端估算。拿不到的数字显示 `—`。
 
 - 这一页会**先判断会话当前模式**：只有「上下文优化」模式才显示大纲；其它模式只显示
-  「当前模式：标准」+ 一句说明（Host 从会话头文件的 `agentPreset` 判定，读不到就按非优化模式处理）。
+  「当前模式：<id>」+ 一句说明（Host 从会话头文件的 `agentPreset` 判定，读不到就按非优化模式处理）。
 - 没装 `dsh-better-sidebar` 时这一页不挂载（已去掉输入框 dock 的回退）。
 - 客户端半侧不走 HMR（除非同时跑 `pnpm run dev:web`），装完 / 改完**刷新一次页面**。
 
@@ -253,7 +282,7 @@ agent/pre-step ──> 压力检查（本包默认 W×0.25，保留近期 16%）
 | `maxTokens` | `2000` | 卡片输出上限（卡片本身应远小于它） |
 | `cardBudgetTokens` | `400` | 卡片渲染预算；超了按固定顺序丢细节 |
 | `locale` | `zh` | 卡片语言：`zh` / `en` |
-| `retrievalTools` | `true` | 是否渲染「取回」段（有 `ask_folded` / `expand_folded` 工具才有意义） |
+| `retrievalTools` | `true` | 是否渲染「取回」段（有 `tools.ask_folded` / `tools.expand_folded` 工具才有意义） |
 | `persist` | `true` | 是否写磁盘归档；`false` 只留进程内存（测试用） |
 | `spansRoot` | `''` | 归档根目录；留空按 `DSH_HOME` 推导 |
 

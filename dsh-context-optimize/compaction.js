@@ -4,7 +4,7 @@
  * 做法：继承官方 `BasicCompactionEngine`（事务、锁、事件、checkpoint 全复用），
  * 只覆盖两处：
  *   1. `compactIfNeeded` —— 加一道「折叠准入」闸门，防止走一步折一下；
- *      主 agent 主动 `fold_context` 时走官方 `context-overflow` 分支兑现
+ *      主 agent 在 run_code 里主动调 `tools.fold_context` 时走官方 `context-overflow` 分支兑现
  *      （内部就是 `selectCompactableRange(…, 0)` + `compactRegion`，水位以下也真折）。
  *   2. `summarize`      —— 不再产出官方八段摘要，而是让「巡航」写一句话结论，
  *                          其余字段由代码确定性抽取，渲染成一页卡片。
@@ -148,7 +148,10 @@ export async function apply(ctx, config = {}) {
 
       innerCtx.on('session/event', (session, event) => {
         const key = session?.id ?? 'unknown'
-        if (event?.type === 'tool/call') {
+        // 原生/传统工具根每个工具调用记一条 tool/call；PTC 根下外层 run_code 记
+        // tool/call，程序内的工具调用记 tool/ptc-dispatch-start（不产生 tool/call）。
+        // 两种工具根都把每次工具调用计作一个工具步，闸门口径保持一致。
+        if (event?.type === 'tool/call' || event?.type === 'tool/ptc-dispatch-start') {
           this.toolStepsSinceFold.set(key, (this.toolStepsSinceFold.get(key) ?? 0) + 1)
           this.publishRuntime(key)
           return

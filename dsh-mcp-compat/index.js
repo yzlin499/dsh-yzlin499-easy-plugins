@@ -577,19 +577,95 @@ const disabledToolsFor = (entries, cwd, roots) => {
   if (!hit || !Array.isArray(hit.disabled)) return []
   return hit.disabled.filter((name) => typeof name === 'string' && name !== '')
 }
-// 合并两层 deny（项目级 MCP 作用域 + 工作区面板禁用）：
-// 去重，并丢弃当前注册表里已不存在的工具名——`tools.restrict()` 收到失效名会抛错，
-// 而失效名只可能来自「服务器暂时掉线」这种瞬时状态，不该让整层限制失效。
+// ── 工具注册目录 / 可见性（DSH 0.4.1 的 native 根与 PTC 根通用）──────────────
+// 0.4.1 起会话可选 PTC 根（run_code）：PTC 根的 getAll(scope) 只返回 run_code 入口，
+// 注册的工具（MCP / 插件系统工具）不再出现在根列表里，必须用与根无关的
+// ctx.tools.getRegistration(name, scope) 逐个判断可见性（它同样尊重 tools.restrict）。
+// native 根仍由 getAll(scope) 列出可见工具定义，保持原路径。
+const RUN_CODE_NAME = 'run_code'
+const isRealToolName = (name) => typeof name === 'string' && name !== '' && name !== RUN_CODE_NAME
+// run_code 是保留名（native 注册同名工具会直接失败），根列表里出现它就说明当前 scope 选中了 PTC 根。
+const isPtcRootListing = (definitions) => Array.isArray(definitions)
+  && definitions.some((definition) => definition && definition.name === RUN_CODE_NAME)
+// 读取某个 scope（agent；省略 = unscoped）的当前可见工具定义：
+//   · native 根：getAll(scope) 就是可见注册项（与旧实现一致）；
+//   · PTC 根：getAll(scope) 只有 run_code，改用 getRegistration(name, scope) 逐个探测候选名。
+// 返回 { ok, ptc, definitions }；ok=false 表示读不到根（服务未就绪 / 已卸载 / 旧版无 getRegistration）。
+const visibleToolDefinitions = (tools, scope, candidateNames) => {
+  if (!tools || typeof tools.getAll !== 'function') return { ok: false, ptc: false, definitions: [] }
+  let list
+  try { list = tools.getAll(scope) } catch { return { ok: false, ptc: false, definitions: [] } }
+  if (list === null || list === undefined) return { ok: false, ptc: false, definitions: [] }
+  if (!isPtcRootListing(list)) {
+    return { ok: true, ptc: false, definitions: (list || []).filter((definition) => definition && isRealToolName(definition.name)) }
+  }
+  // PTC 根：工具服务若没有 getRegistration 就无法判断可见性，交给调用方保守处理。
+  if (typeof tools.getRegistration !== 'function') return { ok: false, ptc: true, definitions: [] }
+  const out = []
+  const seen = new Set()
+  for (const name of candidateNames || []) {
+    if (!isRealToolName(name) || seen.has(name)) continue
+    seen.add(name)
+    let definition
+    try { definition = tools.getRegistration(name, scope) } catch { definition = undefined }
+    if (definition) out.push(definition)
+  }
+  return { ok: true, ptc: true, definitions: out }
+}
+// 从 PTC 系统提示词的 tools:sdk 段里抽绑定名。只当候选名（真正可见性仍由 getRegistration 决定），
+// 用来补齐「只在 preset 作用域注册、unscoped 目录看不到」的插件系统工具。
+const extractPtcSdkToolNames = (text) => {
+  const out = []
+  if (typeof text !== 'string' || !text.includes(RUN_CODE_NAME)) return out
+  const seen = new Set()
+  for (const line of text.split(/\r?\n/)) {
+    const m = /^Available `run_code` tool `([^`]+)`:$/.exec(line.trim())
+    if (!m) continue
+    const name = m[1].trim()
+    if (!isRealToolName(name) || seen.has(name)) continue
+    seen.add(name)
+    out.push(name)
+  }
+  return out
+}
+// 合并 deny 名单：去重、丢弃保留名 run_code（tools.restrict() 会直接抛错）以及注册表里已不存在的名字。
+// known 为 null 时不做失效过滤（旧行为）；PTC 根下调用方必须把候选目录并入 known，不能只拿 getAll(agent) 当已知工具。
 const mergeDeny = (projectDeny, workspaceDeny, known) => {
   const out = []
   const seen = new Set()
   for (const name of [...(projectDeny || []), ...(workspaceDeny || [])]) {
-    if (typeof name !== 'string' || name === '' || seen.has(name)) continue
+    if (!isRealToolName(name) || seen.has(name)) continue
     if (known && !known.has(name)) continue
     seen.add(name)
     out.push(name)
   }
   return out
+}
+// 计算某 agent 应安装的 deny（restrictAgent 的纯逻辑部分，便于单测）：
+// · visibility/definitions：native 根直接来自 getAll(agent)；PTC 根用 getRegistration 探测候选名。
+// · known：native 根只认可见定义名 + 当前已生效的 deny 名（旧行为）；PTC 根下 getAll(agent) 只有
+//   run_code，不能拿它当「全部已知工具」——必须并入调用方维护的候选目录，否则 mcp__* 会被 mergeDeny 丢掉。
+// · 返回的 deny 永不含 run_code；会话临时注入的工具从 deny 里排除。
+const planAgentRestriction = ({ tools, agent, projectTools, cwd, workspaceHidden, injected, currentDeny, candidateNames }) => {
+  const visibility = visibleToolDefinitions(tools, agent, candidateNames)
+  const definitions = visibility.ok ? visibility.definitions : null
+  let known = null
+  if (visibility.ok) {
+    known = new Set()
+    for (const definition of definitions || []) {
+      if (definition && isRealToolName(definition.name)) known.add(definition.name)
+    }
+    if (visibility.ptc) {
+      for (const name of candidateNames || []) if (isRealToolName(name)) known.add(name)
+    }
+    // 已经生效过的 deny 名再加回来：装上限制后 getRegistration 就查不到它们了
+    for (const name of currentDeny || []) if (isRealToolName(name)) known.add(name)
+    // PTC 下 deny 可接受任意名字（仅 run_code 被拒）；候选目录为空时不要因为过滤而丢弃全部 deny。
+    if (visibility.ptc && known.size === 0) known = null
+  }
+  const deny = mergeDeny(denyListFor(projectTools, cwd), [...(workspaceHidden || [])], known)
+    .filter((name) => !(injected !== undefined && injected.has(name)))
+  return { visibility, definitions, known, deny }
 }
 
 // ── 隐藏服务器的提示词清理 ──
@@ -1212,7 +1288,7 @@ const PROJECT_FILES = [
 ]
 
 // 测试钩子：node 脚本可直接 import 本模块做解析验证
-export { parseMcpJson, parseOpencodeJson, parseCodexToml, collectServers, projectScanRoots, windowsCommand, pathKey, cwdInWorkspace, denyListFor, workspaceKeyOf, disabledToolsFor, mergeDeny, filterMcpResourceServersText, hideDisabledMcpPromptSections, serverOfTool, enabledToolsFor, DEFAULT_OFF, defaultOffToolNames, hiddenToolsForWorkspace, listServers, SYSTEM_GROUP, OFFICIAL_SOURCE, SEED_OFFICIAL_TOOLS, extractToolNames, scanOfficialToolNames, describeWorkspaceTools, describeSessionTools, renderCallTemplate, renderTemplate, normalizeStore, buildUserMessage, filterServersForWorkspaces, activeRootKeysFor, workspaceRootOf, PROJECT_FILES, isWsl, getWslHostIp, wslFallbackUrl, wslTunnelTarget, wslSubnetOf, winPortListeners, winPortProxyHas, winPortProxyLegacyHas, winFirewallHas, hostListenerState }
+export { parseMcpJson, parseOpencodeJson, parseCodexToml, collectServers, projectScanRoots, windowsCommand, pathKey, cwdInWorkspace, denyListFor, workspaceKeyOf, disabledToolsFor, mergeDeny, isPtcRootListing, visibleToolDefinitions, extractPtcSdkToolNames, planAgentRestriction, RUN_CODE_NAME, filterMcpResourceServersText, hideDisabledMcpPromptSections, serverOfTool, enabledToolsFor, DEFAULT_OFF, defaultOffToolNames, hiddenToolsForWorkspace, listServers, SYSTEM_GROUP, OFFICIAL_SOURCE, SEED_OFFICIAL_TOOLS, extractToolNames, scanOfficialToolNames, describeWorkspaceTools, describeSessionTools, renderCallTemplate, renderTemplate, normalizeStore, buildUserMessage, filterServersForWorkspaces, activeRootKeysFor, workspaceRootOf, PROJECT_FILES, isWsl, getWslHostIp, wslFallbackUrl, wslTunnelTarget, wslSubnetOf, winPortListeners, winPortProxyHas, winPortProxyLegacyHas, winFirewallHas, hostListenerState }
 
 // 支持按启用的 family（配置源体系）过滤。enabled 为空/未传时 = 全部开启（保持原行为）。
 // 只扫项目级（workspace 根目录）配置：用户级配置已交给官方 Connectors 页
@@ -1530,22 +1606,67 @@ export async function apply(ctx) {
       return []
     }
   }
-  // 面板只列「插件追加」的工具：MCP 工具照旧，非 MCP 的官方工具全部过滤掉。
+  // 本次运行期间见过的真实工具定义（name -> { name, description }）。PTC 根下 getAll(scope)
+  // 只返回 run_code，这个目录用来记住 MCP / 插件系统工具名，供 getRegistration 探测与面板使用。
+  const seenToolDefinitions = new Map()
+  const rememberToolDefinitions = (definitions) => {
+    for (const definition of definitions || []) {
+      const name = definition && definition.name
+      if (!isRealToolName(name)) continue
+      const description = String((definition && definition.description) || '')
+      const prev = seenToolDefinitions.get(name)
+      if (!prev || (prev.description === '' && description !== '')) seenToolDefinitions.set(name, { name, description })
+    }
+  }
+  // 面板只列「插件追加」的工具：MCP 工具照旧，非 MCP 的官方工具全部过滤掉；run_code 是 PTC 根入口，永不列出。
   const panelVisibleSchemas = (schemas) => {
     const official = officialToolNames()
     return (schemas || []).filter((schema) => {
-      if (!schema || typeof schema.name !== 'string') return false
+      if (!schema || !isRealToolName(schema.name)) return false
       return serverOfTool(schema.name) !== null || !official.has(schema.name)
     })
   }
+  // 当前注册表里的工具 schema 列表（unscoped 根）。插件 ctx 已经 inactive（被禁用 / 重载 / 卸载
+  // 的窗口里）时，`ctx.tools` 会直接抛出
+  //   cannot get required service "tools" in inactive context
+  // 而这条路径常常跑在定时重扫（sync）或看门狗里，没人兜住就是未处理的 rejection。
+  // 统一在这里兜成 null，调用方据此跳过本轮（projectTools 保持不变，等活着的
+  // sync 再重算），不要把状态清空。
+  // DSH 0.4.1 起 unscoped 根通常是 native 根，getAll() 直接列出全局注册项；
+  // 若 unscoped 根本身是 PTC 根（getAll() 只有 run_code），退回本次运行已见目录。
+  const currentSchemas = () => {
+    try {
+      const list = ctx.tools.getAll()
+      if (isPtcRootListing(list)) {
+        if (seenToolDefinitions.size === 0) return null
+        return [...seenToolDefinitions.values()]
+      }
+      const definitions = (list || []).filter((definition) => definition && isRealToolName(definition.name))
+      rememberToolDefinitions(definitions)
+      return definitions
+    } catch {
+      return null
+    }
+  }
+  // 展开「默认关 / 工作区禁用 / 隐藏服务器判断」用的工具目录：全局注册表 ∪ 本次运行已见目录。
+  // PTC 根的会话下 preset 作用域注册的插件工具不出现在 unscoped 列表里，靠已见目录补齐。
+  const toolCatalog = () => {
+    const global = currentSchemas()
+    if (!global) return null
+    const out = [...global]
+    const have = new Set(global.map((schema) => schema && schema.name))
+    for (const definition of seenToolDefinitions.values()) {
+      if (!have.has(definition.name)) out.push(definition)
+    }
+    return out
+  }
   // 本工作区生效的「对模型不可见」工具集：显式禁用 ∪ 默认关闭 − 显式启用。
-  // 用 agent 视角的工具集之外没有副作用——这里只读全局集来展开「默认关」的服务器/工具名。
   // 官方内置工具一律不放进来（旧配置里残留的官方工具名也忽略）。
   const workspaceHiddenFor = (cwd) => {
     const hidden = hiddenToolsForWorkspace(
       readWorkspaceTools(),
       defaultOffPolicy(),
-      currentSchemas() || [],
+      toolCatalog() || [],
       cwd,
       workspaceRoots(),
     )
@@ -1554,21 +1675,6 @@ export async function apply(ctx) {
   }
   // 手动调用的注入模板
   const callTemplate = () => (store.callTemplate && store.callTemplate.trim() !== '' ? store.callTemplate : STORE_DEFAULTS().callTemplate)
-  // 当前注册表里的工具 schema 列表。插件 ctx 已经 inactive（被禁用 / 重载 / 卸载
-  // 的窗口里）时，`ctx.tools` 会直接抛出
-  //   cannot get required service "tools" in inactive context
-  // 而这条路径常常跑在定时重扫（sync）或看门狗里，没人兜住就是未处理的 rejection。
-  // 统一在这里兜成 null，调用方据此跳过本轮（projectTools 保持不变，等活着的
-  // sync 再重算），不要把状态清空。
-  const currentSchemas = () => {
-    try {
-      // DSH 0.3.0-rc.1 的 `ctx.tools` 只有 get / getAll（旧的 schemas() 已移除）。
-      // 这里要的就是「当前作用域可见的工具定义」，getAll() 正好等价且不投影。
-      return ctx.tools.getAll()
-    } catch {
-      return null
-    }
-  }
   // 宿主机转发跟踪（Windows / WSL）
   const trackForward = (port, listen, proxy, firewall) => {
     const list = readTrackedPorts().filter((t) => t.port !== port)
@@ -1860,35 +1966,41 @@ export async function apply(ctx) {
     const official = officialToolNames()
     for (const definition of definitions || []) {
       const name = definition && definition.name
-      if (typeof name !== 'string' || name === '' || serverOfTool(name)) continue
-      if (official.has(name)) continue // 官方内置工具不进面板缓存
+      if (!isRealToolName(name) || serverOfTool(name)) continue
+      if (official.has(name)) continue // 官方内置工具 / PTC 根入口 run_code 不进面板缓存
       if (knownSystemTools.has(name)) continue
       knownSystemTools.set(name, { name, description: String((definition && definition.description) || '') })
     }
   }
-  // 某个 agent 上「允许出现在 deny 里的工具名」。
-  // 必须用 agent 自己的可见集：内置工具（read/write/pwsh…）与其它插件的工具注册在
-  // 预设 / agent 作用域里，全局集里根本没有它们。再把「当前已经生效的 deny」加回来——
-  // 限制装上之后这些名字就不在可见集里了，不加回来会被误判成失效名而整层失效。
-  const agentKnownNames = (agent, definitions) => {
-    if (!definitions) return null
-    const names = new Set(
-      definitions.map((definition) => definition && definition.name).filter((name) => typeof name === 'string'),
-    )
-    const cur = restrictionsByAgent.get(agent)
-    if (cur) for (const name of cur.key.split('\0')) if (name) names.add(name)
-    return names
+  // PTC 根下 getAll(agent) 只有 run_code：用它探测可见性 / 收集已知名时，候选名来自
+  // 已见目录 + 持久化名单（默认关 / 工作区禁用启用 / 会话注入）+ 面板缓存。
+  const candidateToolNames = () => {
+    // 顺手拉一遍 unscoped 全局目录（native 根时可直接列出），保证候选里包含刚注册的全局工具。
+    currentSchemas()
+    const names = new Set(seenToolDefinitions.keys())
+    for (const name of store.defaultOffTools || []) if (isRealToolName(name)) names.add(name)
+    for (const entry of readWorkspaceTools() || []) {
+      for (const name of [...(entry.disabled || []), ...(entry.enabled || [])]) if (isRealToolName(name)) names.add(name)
+    }
+    for (const entry of store.sessionTools || []) {
+      for (const name of entry.tools || []) if (isRealToolName(name)) names.add(name)
+    }
+    for (const name of knownSystemTools.keys()) if (isRealToolName(name)) names.add(name)
+    return [...names]
   }
   // 装一层限制。restrict() 会校验名字：个别名字失效（工具被卸载 / 预设变了）时裁掉
   // 再重试一次，而不是整层限制都装不上——那会让跨工作区隔离直接失效。
+  // 保留名 run_code 永不传给 restrict()（PTC 根会直接抛错）。
   const installRestriction = (agent, deny) => {
+    const safeDeny = (deny || []).filter((name) => isRealToolName(name))
+    if (!safeDeny.length) return null
     try {
-      return { deny, dispose: agent.ctx.tools.restrict({ deny }) }
+      return { deny: safeDeny, dispose: agent.ctx.tools.restrict({ deny: safeDeny }) }
     } catch (e) {
       const message = String((e && e.message) || e)
-      const bad = deny.filter((name) => message.includes(`"${name}"`))
+      const bad = safeDeny.filter((name) => message.includes(`"${name}"`))
       if (!bad.length) throw e
-      const kept = deny.filter((name) => !bad.includes(name))
+      const kept = safeDeny.filter((name) => !bad.includes(name))
       log('限制里含失效工具名，已跳过:', bad.join(', '))
       if (!kept.length) return null
       return { deny: kept, dispose: agent.ctx.tools.restrict({ deny: kept }) }
@@ -1902,28 +2014,32 @@ export async function apply(ctx) {
       releaseRestriction(agent)
       return
     }
-    const schemas = currentSchemas()
+    const schemas = toolCatalog()
     if (!schemas) return // 服务不可用：这一轮同步不了限制，留待下一个活的 sync
-    // getAll(agent) 返回的是工具定义本身（不是投影后的 JSON Schema）：只要名字，
-    // 不需要给每个工具深拷贝一份 schema（这里每轮 sync 要对所有 agent 跑一次）。
-    let definitions = null
-    try {
-      definitions = ctx.tools.getAll(agent) || null
-    } catch {
-      definitions = null
-    }
-    rememberSystemTools(definitions)
-    const cwd = agent.session && agent.session.header && agent.session.header.cwd
     // 三层 deny 合并：
     //   1) 项目级 MCP 作用域（别的 workspace 的工具）；
     //   2) 本工作区不希望出现的工具（显式禁用 ∪ 默认关的服务器，扣掉显式启用）——
     //      现在包含系统工具（内置 / 其它插件），不再只是 mcp__*；
     //   3) 再减去「本会话临时注入」的工具：注入 = 只在当前会话把它从 deny 里拿掉。
+    // PTC 根下的已知名 / 可见性由 planAgentRestriction 处理（getRegistration 探测 + 候选目录）。
+    const cwd = agent.session && agent.session.header && agent.session.header.cwd
     const sessionId = agent.session && agent.session.id
     const injected = sessionId ? sessionInjections.get(sessionId) : undefined
-    const deny = mergeDeny(denyListFor(projectTools, cwd), [...workspaceHiddenFor(cwd)], agentKnownNames(agent, definitions))
-      .filter((name) => !(injected !== undefined && injected.has(name)))
     const cur = restrictionsByAgent.get(agent)
+    const plan = planAgentRestriction({
+      tools: ctx.tools,
+      agent,
+      projectTools,
+      cwd,
+      workspaceHidden: [...workspaceHiddenFor(cwd)],
+      injected,
+      currentDeny: cur ? cur.key.split('\0') : [],
+      candidateNames: candidateToolNames(),
+    })
+    const definitions = plan.definitions
+    rememberToolDefinitions(definitions)
+    rememberSystemTools(definitions)
+    const deny = plan.deny
     if (!deny.length) {
       releaseRestriction(agent)
       return
@@ -1956,14 +2072,14 @@ export async function apply(ctx) {
       clearRestrictions()
       return
     }
-    const schemas = currentSchemas()
+    const schemas = toolCatalog()
     if (!schemas) return // 服务不可用：这一轮同步不了限制，留待下一个活的 sync
     const next = []
     for (const server of servers || []) {
       if (!server.workspaceRoot) continue
       const prefix = `mcp__${server.name}__`
       for (const schema of schemas) {
-        if (schema.name.startsWith(prefix)) next.push({ name: schema.name, workspaceRoot: server.workspaceRoot })
+        if (schema && typeof schema.name === 'string' && schema.name.startsWith(prefix)) next.push({ name: schema.name, workspaceRoot: server.workspaceRoot })
       }
     }
     projectTools = next
@@ -1984,12 +2100,12 @@ export async function apply(ctx) {
   // （工作区面板保存 / 默认关开关变化走 refreshRestrictions 直接重算，不依赖这里。）
   let lastProjectToolKey = ''
   const restrictionKeyOf = (servers) => {
-    const schemas = currentSchemas() || []
+    const schemas = toolCatalog() || []
     const parts = []
     for (const server of servers || []) {
       if (!server.workspaceRoot) continue
       const prefix = `mcp__${server.name}__`
-      for (const schema of schemas) if (schema.name.startsWith(prefix)) parts.push(schema.name)
+      for (const schema of schemas) if (schema && typeof schema.name === 'string' && schema.name.startsWith(prefix)) parts.push(schema.name)
     }
     // 默认关的服务器 / 工具重连后补注册了新工具，也要触发一次重装，否则新工具会漏出上下文
     for (const name of defaultOffToolNames(schemas, defaultOffPolicy())) parts.push(name)
@@ -2326,11 +2442,11 @@ export async function apply(ctx) {
   // （dispose 全部 + 重新挂载）强制重建连接，实现「UE 回来就能自动接上」。
   const serversPresent = (server) => {
     const prefix = `mcp__${server.name}__`
-    const schemas = currentSchemas()
+    const schemas = toolCatalog()
     // 读不到注册表（正在停用 / 卸载）时当作「工具还在」：不要误判成掉线，
     // 否则会在卸载窗口里触发全量重扫，白白把崩溃窗口放大。
     if (!schemas) return true
-    return schemas.some((s) => s.name.startsWith(prefix))
+    return schemas.some((s) => s && typeof s.name === 'string' && s.name.startsWith(prefix))
   }
   // 对曾经在线、后来工具消失的服务器做指数退避重连，而不是每 15s 无脑全量重扫。
   // 这样 UE 临时关闭时日志不会一直刷，UE 一旦恢复就通知并复位计时。
@@ -2486,16 +2602,17 @@ export async function apply(ctx) {
   const isMcpServerHiddenForAgent = (agent, name) => {
     if (!name || typeof name !== 'string') return false
     const prefix = `mcp__${name}__`
-    const all = currentSchemas() || []
+    const all = toolCatalog() || []
     const known = []
     for (const schema of all) {
       if (schema && typeof schema.name === 'string' && schema.name.startsWith(prefix)) known.push(schema.name)
     }
     if (known.length > 0) {
-      let visible = null
-      try { visible = ctx.tools.getAll(agent) } catch { visible = null }
-      if (!visible || !visible.length) return false // 服务不可用 / 没有 root：保守不隐藏
-      const visibleSet = new Set(visible.map((definition) => definition && definition.name).filter((n) => typeof n === 'string'))
+      // PTC 根下 getAll(agent) 只有 run_code，不能拿它当可见集；用与根无关的 getRegistration 探测。
+      const visible = visibleToolDefinitions(ctx.tools, agent, candidateToolNames())
+      if (!visible.ok) return false // 服务不可用 / 没有 root：保守不隐藏
+      if (!visible.ptc && !visible.definitions.length) return false // native 根空列表：同样保守
+      const visibleSet = new Set(visible.definitions.map((definition) => definition && definition.name).filter((n) => typeof n === 'string'))
       return !known.some((toolName) => visibleSet.has(toolName))
     }
     // 没有任何已注册工具（资源型或离线）：只当它被「默认关闭」且本工作区没有显式启用、
@@ -2615,8 +2732,25 @@ export async function apply(ctx) {
     // 里完全不出现」的一环：tools.restrict 只管工具，管不到这些提示词。
     const offAssemble = ctx.on('system-prompt/assemble', async (_assembly, context, next) => {
       const assembly = await next()
+      let learnedToolNames = false
       try {
+        if (assembly && Array.isArray(assembly.sections)) {
+          // PTC 根会渲染 tools:sdk 段（列当前步骤可见的绑定名）。只拿名字补候选目录，
+          // 可见性仍由 getRegistration 判定；native 根没有这个段，不受影响。
+          for (const section of assembly.sections) {
+            if (section && section.name === 'tools:sdk' && typeof section.text === 'string') {
+              const names = extractPtcSdkToolNames(section.text)
+              for (const name of names) if (!seenToolDefinitions.has(name)) learnedToolNames = true
+              if (names.length) rememberToolDefinitions(names.map((name) => ({ name, description: '' })))
+            }
+          }
+        }
         const agent = context && (context.agent || context.scope)
+        if (learnedToolNames && agent && typeof agent === 'object' && agent.session && agent.ctx && agent.ctx.tools) {
+          // 新发现的工具名（通常是 preset 作用域里的插件工具）可能要套默认关 / 工作区禁用：
+          // 等本次组装结束后再重算该 agent 的限制层，不在瀑布流里改注册表。
+          queueMicrotask(() => { try { restrictAgent(agent) } catch (e) { log('重算工具作用域限制失败（已忽略）:', String((e && e.message) || e)) } })
+        }
         if (!agent || typeof agent !== 'object' || !assembly || !Array.isArray(assembly.sections)) return assembly
         hideDisabledMcpPromptSections(assembly.sections, (name) => isMcpServerHiddenForAgent(agent, name))
       } catch (e) {
@@ -2662,8 +2796,13 @@ export async function apply(ctx) {
   // 面板（工作区右键 → MCP 工具）用这两个接口；纯逻辑在 describeWorkspaceTools 里，便于单测。
   // 数据源 = 全局工具集（所有 mcp__* 服务器，含系统侧挂载的）+ 该工作区活跃 agent 的
   // 可见集（补上内置工具与预设作用域里的工具）。
+  // 某 agent 当前可见的工具定义：native 根直接列出；PTC 根下 getAll(agent) 只有 run_code，
+  // 改为按候选目录逐个 getRegistration 探测（run_code / 被 restrict 挡掉的工具都不会出现）。
   const agentSchemasOf = (agent) => {
-    try { return ctx.tools.getAll(agent) || [] } catch { return [] }
+    const visible = visibleToolDefinitions(ctx.tools, agent, candidateToolNames())
+    if (!visible.ok) return []
+    rememberToolDefinitions(visible.definitions)
+    return visible.definitions
   }
   const mergeSchemaList = (list) => {
     const out = []
@@ -2688,12 +2827,12 @@ export async function apply(ctx) {
     const official = officialToolNames()
     for (const schema of allAgentSchemas()) {
       const name = schema && schema.name
-      if (typeof name !== 'string' || name === '' || serverOfTool(name)) continue
+      if (!isRealToolName(name) || serverOfTool(name)) continue
       if (official.has(name)) continue // DSH 自带工具不列出来（一律默认给）
       out.set(name, String(schema.description || ''))
     }
     for (const tool of knownSystemTools.values()) {
-      if (out.has(tool.name) || official.has(tool.name)) continue
+      if (!isRealToolName(tool.name) || out.has(tool.name) || official.has(tool.name)) continue
       out.set(tool.name, tool.description)
     }
     const off = new Set(store.defaultOffTools || [])
@@ -2718,7 +2857,7 @@ export async function apply(ctx) {
     // 全局集（所有 mcp__* 工具）+ 该工作区 agent 的可见集（含内置 / 预设工具）
     // + 曾经见过、但已被限制层挡掉的系统工具（否则关掉之后面板里就勾不回来了）。
     const schemas = panelVisibleSchemas(mergeSchemaList([
-      ...(currentSchemas() || []),
+      ...(toolCatalog() || []),
       ...workspaceSchemasFor(workspacePath),
       ...[...knownSystemTools.values()],
     ]))
@@ -2755,7 +2894,7 @@ export async function apply(ctx) {
       agent = ctx.agents.list().find((candidate) => candidate && candidate.session && candidate.session.id === sessionId) || null
     } catch {}
     const cwd = agent && agent.session && agent.session.header && agent.session.header.cwd
-    const schemas = mergeSchemaList([...(currentSchemas() || []), ...(agent ? agentSchemasOf(agent) : [])])
+    const schemas = mergeSchemaList([...(toolCatalog() || []), ...(agent ? agentSchemasOf(agent) : [])])
     const injected = sessionInjections.get(sessionId) || new Set()
     const deny = new Set(
       cwd === undefined || cwd === null
@@ -2918,7 +3057,7 @@ export async function apply(ctx) {
             labels: FAMILY_LABELS,
             // 「默认关闭」：服务器（按工具集前缀推导，含系统侧挂载、本插件没挂的）
             // + 系统工具（非 mcp__ 的单个工具）
-            servers: listServers(currentSchemas() || [], currentServers, defaultOffPolicy(), (name) => fiberByName.has(name), officialServers()),
+            servers: listServers(toolCatalog() || [], currentServers, defaultOffPolicy(), (name) => fiberByName.has(name), officialServers()),
             systemTools: systemToolCatalog(),
             defaultOffServers: [...store.defaultOffServers],
             defaultOffTools: [...store.defaultOffTools],
@@ -2960,7 +3099,7 @@ export async function apply(ctx) {
               scanners: readScanners(),
               defaultOffServers: [...store.defaultOffServers],
               defaultOffTools: [...store.defaultOffTools],
-              servers: listServers(currentSchemas() || [], currentServers, defaultOffPolicy(), (name) => fiberByName.has(name), officialServers()),
+              servers: listServers(toolCatalog() || [], currentServers, defaultOffPolicy(), (name) => fiberByName.has(name), officialServers()),
               systemTools: systemToolCatalog(),
               wsl: { compat: readWslCfg().compat, autoForward: readWslCfg().autoForward },
             })
@@ -3227,16 +3366,17 @@ export async function apply(ctx) {
           try { agents = ctx.agents.list() } catch {}
           const info = agents.map((agent) => {
             const cwd = agent && agent.session && agent.session.header && agent.session.header.cwd
-            let scoped = []
-            try {
-              scoped = ctx.tools.getAll(agent).map((definition) => definition && definition.name).filter((name) => typeof name === 'string')
-            } catch (e) {
-              scoped = ['ERR:' + String((e && e.message) || e)]
-            }
+            // PTC 根下 getAll(agent) 只有 run_code：用与根无关的可见性探测列真实 mcp__* 工具。
+            const visible = visibleToolDefinitions(ctx.tools, agent, candidateToolNames())
+            const scoped = visible.ok
+              ? visible.definitions.map((definition) => definition && definition.name).filter((name) => typeof name === 'string')
+              : []
             const restriction = restrictionsByAgent.get(agent)
             return {
               sessionId: agent && agent.session && agent.session.id,
               cwd: cwd || null,
+              root: visible.ptc ? 'ptc' : 'native',
+              toolsAvailable: visible.ok,
               mcpTools: scoped.filter((name) => name.startsWith('mcp__')),
               deny: restriction ? restriction.key.split('\0').filter(Boolean) : [],
             }

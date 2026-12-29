@@ -20,12 +20,11 @@
 
 | 目录 / 包名 | 版本 | 一句话 | 有 Client 半侧 | 有测试 |
 |---|---|---|---|---|
-| `dsh-mcp-compat` | 0.15.1 | 读取标准 MCP 配置（**仅项目级**：`.mcp.json` / `opencode.json` / `.cursor/mcp.json` / `.codex/config.toml`；用户级交给官方 Connectors 页），挂载为 dsh-mcp-client 实例；按工作区门控工具（右键工作区 → MCP 工具…，同时管系统侧挂载的 MCP 服务器与插件追加的工具；DSH 自带内置工具不列出、始终启用），设置卡片可设「默认关闭」（按服务器 / 按插件工具），右侧栏「MCP 管理」面板可临时注入 / 手动调用。DSH 0.4 起工作区目录从默认环境 `environments.mainDirectory(defaultEnvironmentId)` 读取（旧版回退 `Workspace.path`） | 是 | 是 |
+| `dsh-mcp-compat` | 0.16.0 | 读取标准 MCP 配置（**仅项目级**：`.mcp.json` / `opencode.json` / `.cursor/mcp.json` / `.codex/config.toml`；用户级交给官方 Connectors 页），挂载为 dsh-mcp-client 实例；按工作区门控工具（右键工作区 → MCP 工具…，同时管系统侧挂载的 MCP 服务器与插件追加的工具；DSH 自带内置工具不列出、始终启用），设置卡片可设「默认关闭」（按服务器 / 按插件工具），右侧栏「MCP 管理」面板可临时注入 / 手动调用。DSH 0.4 起工作区目录从默认环境 `environments.mainDirectory(defaultEnvironmentId)` 读取（旧版回退 `Workspace.path`）；0.4.1 PTC 根下 `getAll(agent)` 只返回 `run_code`，可见性/限制层改用候选目录 + `getRegistration(name, agent)` 探测，`mergeDeny`/`restrict` 永不传 `run_code` | 是 | 是 |
 | `dsh-version-control` | 0.4.2 | 接入官方 `ui-sidebar-right` 的 Git / SVN 版本控制面板；trustedHosts 读 `webStartup`（旧版回退 `webRuntime`），`svnExecutable` 独立持久化到 `<DSH_HOME>/version-control.json`（旧版 settings 值一次性迁移） | 是 | 是 |
 | `dsh-recent-tps` | 0.1.3 | 会话统计面板加一行「最近 30 秒速度」（同 id 顶替官方 `activity` 读数）；0.1.3 移除已失效的 `ChatSnapshot.legacy` 兜底，投影不可用时与官方一致隐藏 | 是 | 是 |
-| `dsh-trajectory-edit` | 0.1.1（维护中） | 轨迹面板右键：编辑 / 自动清理某条记录（帧级日志手术，备份 + 复读校验 + 回滚） | 是 | 是 |
-| `dsh-context-optimize` | 0.6.4 | 「上下文优化」会话模式（preset，继承官方 `standard`）：压缩后端换成卡片折叠 + 折叠准入，**默认 25% 水位自动折叠、保留近期约 16% 原文**（官方 0.4.0-alpha.2 起默认 0.9 / headroom 32768 且不再扣输出上限；本包显式 0.25 / 65536，阈值 = `min(W×0.25, W−65536)`）；主 agent 得到 `fold_context` / `ask_folded` / `expand_folded` 三个工具（归档 = 内存 + `storages/context-optimize/spans` 磁盘索引，按 `exec.agent` 隔离，`render` 把原文真的交给模型）；卡片 v2 带「结论 + 逐字证据 + 真 token 预算」；约束账本挂在系统提示词里且永不自动作废；`/fold-tree` 主动折叠并派新 agent 诊断整棵折叠树；侧边栏一页「上下文大纲」（先判断当前模式，非优化模式只显示模式名；显示自动折叠水位、触发来源与步数闸门；数据来自 Host 的 `/context-optimize/outline`，重启后从磁盘归档索引恢复）。**preset 必须逐行跟上官方 `standard.patch.yml`**，`npm run check:preset` 是哨兵；**0.4 起固定 `retainTail: true`、不再传 `compactionRetries`**，`npm run check:compaction` 用真实官方引擎实例化并验证 alpha.2 的压力阈值与摘要输出空间规则 | 是 | 是 |
-| `dsh-ide-context` | 0.1.1 | IDE 上下文注入：`agent/pre-step` 里看本步认领的用户消息（`payload.messages`），用当前 agent 可见的 `*__execute_tool` 路由工具取 IDE 位置，`signature` 变了才追加一行 `form: snapshot` 的 user 消息（`用户此刻在 IDE 状态:<相对路径>:<行>:<列>`，有选区是 `…:621:2-630:7`）；工作区没有该路由工具、IDE 报的项目与会话 cwd 对不上、或调用失败都跳过。配置走 `<DSH_HOME>/ide-context.json`（不用 `ctx.settings.register`，DSH 0.2.x 没有） | 否（Host 侧工具） | 是 |
+| `dsh-context-optimize` | 0.7.0 | 「上下文优化」会话模式（preset，继承官方 `ptc` / 智能体模式）：压缩后端换成卡片折叠 + 折叠准入，**默认 25% 水位自动折叠、保留近期约 16% 原文**（官方 0.4.0-alpha.2 起默认 0.9 / headroom 32768 且不再扣输出上限；本包显式 0.25 / 65536，阈值 = `min(W×0.25, W−65536)`）；主 agent 在 PTC 的 `run_code` 程序里通过 `tools.fold_context` / `tools.ask_folded` / `tools.expand_folded` 使用折叠工具（归档 = 内存 + `storages/context-optimize/spans` 磁盘索引，按 `exec.agent` 隔离，`output.render` 内容由 `inspect` 展示）；卡片 v2 带「结论 + 逐字证据 + 真 token 预算」；约束账本挂在系统提示词里且永不自动作废；`/fold-tree` 主动折叠并派新 agent 诊断整棵折叠树；侧边栏一页「上下文大纲」。**preset 必须逐行跟上官方 `ptc.patch.yml`**（`tool-registry-ptc`、`tool-cua` 用 `exposedTool: cua`；`tool-plugin-manager`/`market` 静态启用），`npm run check:preset` 是哨兵；准入闸门同时统计 `tool/call` 与 `tool/ptc-dispatch-start`；**0.4 起固定 `retainTail: true`、不再传 `compactionRetries`**，`npm run check:compaction` 用真实官方引擎实例化并验证压力阈值与摘要输出空间规则 | 是 | 是 |
+| `dsh-ide-context` | 0.2.0 | IDE 上下文注入：`agent/pre-step` 里看本步认领的用户消息（`payload.messages`），按候选名（`mcpManager.list()` + 会话 cwd 向上项目的 `.mcp.json`/opencode/Codex 配置）用 `ctx.tools.getRegistration(name, agent)` 找可见的 `*__execute_tool` 路由工具（native / PTC 根通用且尊重 restrict），`signature` 变了才追加一行 `form: snapshot` 的 user 消息（`用户此刻在 IDE 状态:<相对路径>:<行>:<列>`，有选区是 `…:621:2-630:7`）；工作区没有该路由工具、IDE 报的项目与会话 cwd 对不上、或调用失败都跳过。配置走 `<DSH_HOME>/ide-context.json`（不用 `ctx.settings.register`，DSH 0.2.x 没有） | 否（Host 侧工具） | 是 |
 | `dsh-ime-compat` | 0.1.0 | 中文输入法兼容（纯 Client）：在原生 `/` 能触发的位置（行首、空白后、标点后）输入「、」同样打开原生命令面板；真实草稿未选中前保持「、」，选中命令后由原生流程替换为 `/…`（输入类命令 chip、技能引用）或按原生 `/` 消费（执行 / 弹窗类），Esc / 继续输入则保留「、」。包装 `inputTriggers` 会话控制器的 `track()`，只改送给检测器的等长影子草稿；卸载还原原型 | 是 | 是 |
 
 ### IDE 侧插件（JetBrains，不是 DSH 包）
@@ -110,7 +109,7 @@ dsh-ide-context/                # 特例：DSH 插件 + 配套的 IDE 侧 JetBra
 ## 常用命令
 
 ```powershell
-# 安装 / 卸载（可换包名：dsh-mcp-compat、dsh-version-control、dsh-recent-tps、dsh-trajectory-edit、dsh-context-optimize、dsh-ide-context、dsh-ime-compat）
+# 安装 / 卸载（可换包名：dsh-mcp-compat、dsh-version-control、dsh-recent-tps、dsh-context-optimize、dsh-ide-context、dsh-ime-compat）
 dsh plugin --profile web add "github:yzlin499/dsh-yzlin499-easy-plugins#path:/dsh-mcp-compat"
 dsh plugin --profile web remove dsh-mcp-compat
 
@@ -132,12 +131,10 @@ Get-ChildItem -Directory -Filter 'dsh-*' | ForEach-Object { Push-Location $_; np
 **面向 DSH 版本升级的哨兵**（升级后先跑它们，先失败而不是让插件静默失效）：
 
 - `dsh-context-optimize/scripts/check-preset.mjs`（`npm run check:preset`）：解析 preset 的插件名并与官方
-  `standard.patch.yml` 对照行 id；
+  `ptc.patch.yml` 对照行 id、`tool-cua.exposedTool` 与 profileContext 条件行；
 - `dsh-context-optimize/scripts/check-compaction.mjs`（`npm run check:compaction`）：用当前安装的真实官方
   `BasicCompactionEngine` 实例化插件配置，核对官方接受的键与 `retainTail` 语义，并在典型上下文窗口上
   核对压力阈值与摘要输出空间规则；
-- `dsh-trajectory-edit/scripts/check.mjs`（`npm run check`）：按字节读官方 `app.asar` 断言日志格式与轨迹
-  面板锚点仍在，默认 asar 路径写死在脚本里，换机器用 `--asar <路径>` 指定。
 
 ## 代码约定
 

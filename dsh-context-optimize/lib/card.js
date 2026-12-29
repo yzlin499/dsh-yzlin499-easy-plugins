@@ -280,8 +280,8 @@ export function renderCard(facts, meta = {}) {
     // 等于教模型去调用一个不存在的工具。
     if (meta.retrieval === true) {
       const rows = [
-        `ask_folded(spanId="${id}", question="<question>")`,
-        `expand_folded(spanId="${id}", offset=0, limit=6000)`,
+        `const r = await tools.ask_folded({ spanId: "${id}", question: "<question>" }); inspect(r)`,
+        `const p = await tools.expand_folded({ spanId: "${id}", offset: 0, limit: 6000 }); inspect(p)`,
       ]
       if (meta.archive?.truncated === true) rows.push(`⚠ ${L.truncated}`)
       parts.push(section(L.retrieve, rows, L))

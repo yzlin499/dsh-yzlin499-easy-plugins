@@ -222,6 +222,24 @@ test('主动折叠：fold_context 排队后走官方 context-overflow 分支（�
   assert.equal(ctx._calls.at(-1), 'context-overflow')
 })
 
+test('PTC 程序内的工具调用（tool/ptc-dispatch-start）也计入工具步闸门', async () => {
+  resetStore()
+  const ctx = makeFakeCtx(async function* () { yield { text: 'CLAIM: x' } })
+  await apply(ctx, { minToolStepsBetweenFolds: 2, persist: false })
+  const engine = new (ctx._mounted[0])(ctx)
+  const signal = { aborted: false }
+
+  // 首折放行，用掉后闸门要求 2 个工具步
+  assert.notEqual(await engine.compactIfNeeded(agent, 'pressure', signal), null)
+  assert.equal(await engine.compactIfNeeded(agent, 'pressure', signal), null)
+
+  // PTC 下外层 run_code 产生 tool/call，程序内 tools.* 调用产生 ptc-dispatch-start
+  fire(ctx, 'session/event', session, { type: 'tool/ptc-dispatch-start' })
+  assert.equal(await engine.compactIfNeeded(agent, 'pressure', signal), null)
+  fire(ctx, 'session/event', session, { type: 'tool/ptc-dispatch-start' })
+  assert.notEqual(await engine.compactIfNeeded(agent, 'pressure', signal), null)
+})
+
 test('summarize 产出卡片：结论/证据内联，系统提示词不进卡片，登记先挂起', async () => {
   resetStore()
   const ctx = makeFakeCtx(async function* () {

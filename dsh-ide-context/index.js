@@ -5,8 +5,19 @@
 // 当前编辑器状态；和上次注入的 signature 不同，才把这段上下文追加进本轮请求。
 //
 // 两道门控（缺一不可）：
-//   1. 当前会话工作区的工具集里存在 `*__execute_tool`（Rider / IDEA 的 MCP 路由工具）。
-//      别的项目没配 MCP → 这个工具不存在 → 直接跳过，不产生任何调用。
+//   1. 当前会话工作区的工具注册表里存在当前 agent 可见的 `*__execute_tool`
+//      （Rider / IDEA 的 MCP 路由工具）。别的项目没配 MCP → 这个工具不存在 →
+//      直接跳过，不产生任何调用。
+//
+// 发现方式（DSH 0.4.1，兼容 native 与默认的 PTC 会话模式）：
+//   - PTC 根下 ctx.tools.getAll(agent) 只返回 run_code 入口，真正的工具是 program
+//     bindings，不出现在 getAll 里；所以按候选名调用
+//     ctx.tools.getRegistration(name, agent)。它与工具根无关，且尊重 agent 作用域的
+//     restrict（dsh-mcp-compat 的工作区门控）。
+//   - 候选名 = `execute_tool` + `mcp__<server>__execute_tool`。server 名来自官方
+//     mcpManager.list() 与会话工作区里的项目级 MCP 配置（.mcp.json / opencode /
+//     .codex 等，即 dsh-mcp-compat 挂载服务器的来源）。配置只用来生成候选名，
+//     是否可见完全交给 getRegistration 判定，不绕过门控。
 //   2. 那次调用必须成功、返回 ok:true 且带 file/signature（IDE 没开、MCP 断线、
 //      没有活动编辑器都算失败）→ 失败就不注入。
 //
@@ -22,9 +33,9 @@
 // replace/mutate），与 dsh-mcp-compat 一样直接落 JSON 文件。
 // ═══════════════════════════════════════════════════════════════════════════
 
-import { readFileSync } from 'node:fs'
+import { existsSync, readFileSync } from 'node:fs'
 import { homedir } from 'node:os'
-import { join } from 'node:path'
+import { dirname, join, resolve } from 'node:path'
 
 export const name = 'ide-context'
 
@@ -39,6 +50,18 @@ const EXECUTE_TOOL_RE = /(^|__)execute_tool$/
 
 /** 注入态 Map 的上限（按 session 去重，防止长跑进程无限增长）。 */
 const MAX_TRACKED_SESSIONS = 500
+
+/** dsh-mcp-compat 会扫描的项目级 MCP 配置（只用来提取 server 名作为候选）。 */
+const WORKSPACE_MCP_CONFIG_FILES = [
+  '.mcp.json',
+  'opencode.json',
+  'opencode.jsonc',
+  '.cursor/mcp.json',
+  '.codex/config.toml',
+]
+
+/** 与 dsh-mcp-client 的 serverName 命名约束一致。 */
+const SERVER_NAME_RE = /^[A-Za-z0-9_-]{1,32}$/
 
 export const DEFAULTS = Object.freeze({
   enabled: true,
@@ -109,6 +132,103 @@ export function findExecuteTool(definitions) {
   return definitions.find(
     (definition) => typeof definition?.name === 'string' && EXECUTE_TOOL_RE.test(definition.name),
   ) || null
+}
+
+/** 去掉 JSONC 里的块注释与行首 // 注释（与 dsh-mcp-compat 的容错一致）。 */
+function stripJsonc(text) {
+  return String(text).replace(/\/\*[\s\S]*?\*\//g, '').replace(/^\s*\/\/.*$/gm, '')
+}
+
+/**
+ * 从一个项目级 MCP 配置文件的文本里提取 server 名（只为拼候选工具名）。
+ * 支持 Claude/Cursor（`mcpServers`）、opencode（`mcp`）、Codex（`[mcp_servers.<name>]`）。
+ * @param {string} file - 配置文件名或相对路径。
+ * @param {string} text - 文件内容。
+ * @returns {string[]}
+ */
+export function serverNamesFromConfigText(file, text) {
+  const names = []
+  const add = (name) => {
+    if (typeof name !== 'string' || !SERVER_NAME_RE.test(name) || names.includes(name)) return
+    names.push(name)
+  }
+  const fileName = String(file || '').replace(/\\/g, '/')
+  if (fileName.endsWith('.toml')) {
+    for (const rawLine of String(text ?? '').split(/\r?\n/)) {
+      const header = /^\[([^\]]+)\]$/.exec(rawLine.trim())
+      if (!header) continue
+      const full = header[1].trim()
+      if (!full.startsWith('mcp_servers.')) continue
+      let rest = full.slice('mcp_servers.'.length)
+      const dot = rest.indexOf('.')
+      if (dot >= 0) rest = rest.slice(0, dot)
+      add(rest.trim().replace(/^["']|["']$/g, ''))
+    }
+    return names
+  }
+  let parsed
+  try {
+    parsed = JSON.parse(stripJsonc(text))
+  } catch {
+    return names
+  }
+  const isOpencode = fileName.endsWith('opencode.json') || fileName.endsWith('opencode.jsonc')
+  const table = isOpencode ? parsed?.mcp : parsed?.mcpServers
+  if (!table || typeof table !== 'object' || Array.isArray(table)) return names
+  for (const [name, config] of Object.entries(table)) {
+    if (!config || typeof config !== 'object' || Array.isArray(config)) continue
+    if (config.enabled === false) continue
+    add(name)
+  }
+  return names
+}
+
+/**
+ * 从会话 cwd 及其上级目录的项目级 MCP 配置里提取 server 名。
+ * 只作为候选来源：可见性仍由 ctx.tools.getRegistration(name, agent) 判定。
+ * @param {string} cwd - 会话工作区路径。
+ * @param {{existsSync: Function, readFileSync: Function, homedir: Function}} [io]
+ * @returns {string[]}
+ */
+export function workspaceServerNames(cwd, io = { existsSync, readFileSync, homedir }) {
+  const names = new Set()
+  if (typeof cwd !== 'string' || cwd.trim() === '') return []
+  let dir
+  try {
+    dir = resolve(cwd)
+  } catch {
+    return []
+  }
+  const home = normalizePath(typeof io?.homedir === 'function' ? io.homedir() : '')
+  for (let depth = 0; depth < 64; depth++) {
+    // 与 dsh-mcp-compat 一致：用户主目录本身不作为项目级配置源扫描。
+    if (normalizePath(dir) !== home) {
+      for (const file of WORKSPACE_MCP_CONFIG_FILES) {
+        const path = join(dir, ...file.split('/'))
+        try {
+          if (!io.existsSync(path)) continue
+          for (const name of serverNamesFromConfigText(file, io.readFileSync(path, 'utf8'))) names.add(name)
+        } catch {}
+      }
+    }
+    const parent = dirname(dir)
+    if (parent === dir) break
+    dir = parent
+  }
+  return [...names]
+}
+
+/**
+ * 路由工具的候选名：裸名 + 每个 MCP server 命名空间下的 execute_tool。
+ * @param {Iterable<string>} [serverNames]
+ * @returns {string[]}
+ */
+export function routerToolCandidates(serverNames) {
+  const servers = new Set()
+  for (const name of serverNames || []) {
+    if (typeof name === 'string' && SERVER_NAME_RE.test(name)) servers.add(name)
+  }
+  return ['execute_tool', ...[...servers].sort().map((name) => `mcp__${name}__execute_tool`)]
 }
 
 /**
@@ -233,20 +353,35 @@ export async function apply(ctx) {
   }
 
   /**
-   * 当前 agent 可见的工具定义（按 agent 作用域，尊重工作区级 restrict）。
+   * 按候选名找当前 agent 可见的路由工具定义。
    *
-   * 这里**故意不**回退到全局视图：全局视图会绕过 dsh-mcp-compat 的「按工作区
-   * 门控」，导致没配 Rider MCP 的项目也去调 IDE。取不到就当没有。
+   * DSH 0.4.1 的 PTC 根下 `ctx.tools.getAll(agent)` 只返回 `run_code`，真正的工具是
+   * program bindings；`ctx.tools.getRegistration(name, agent)` 与工具根无关（native /
+   * PTC 都解析同一份注册表），且尊重 dsh-mcp-compat 的 restrict：不可见/不存在的名字
+   * 返回 undefined。配置扫描只生成候选名，不参与可见性判定（不绕过工作区门控）。
    */
-  const definitionsFor = (agent) => {
+  const discoverRouterTool = (agent, cwd) => {
+    const serverNames = new Set()
     try {
-      // DSH 0.3.0-rc.1 起 `ctx.tools` 只保留 get / getAll（旧的 definitions 已移除）。
-      // getAll(agent) 按 agent 作用域取当前可见的工具定义，语义与旧 definitions(agent) 相同。
-      const scoped = ctx.tools.getAll(agent)
-      return Array.isArray(scoped) ? scoped : []
-    } catch {
-      return []
+      const manager = ctx.get?.('mcpManager')
+      if (manager && typeof manager.list === 'function') {
+        for (const server of manager.list()) {
+          if (server && typeof server.name === 'string') serverNames.add(server.name)
+        }
+      }
+    } catch {}
+    for (const name of workspaceServerNames(String(cwd))) serverNames.add(name)
+    for (const candidate of routerToolCandidates(serverNames)) {
+      let definition
+      try {
+        definition = ctx.tools.getRegistration(candidate, agent)
+      } catch {
+        definition = undefined
+      }
+      const router = findExecuteTool(definition ? [definition] : [])
+      if (router && router.name === candidate && typeof definition.execute === 'function') return definition
     }
+    return null
   }
 
   /** 调用 IDE 路由工具，拿到它返回的文本（失败/超时/取消都返回 null）。 */
@@ -279,10 +414,11 @@ export async function apply(ctx) {
     const cwd = session.header && session.header.cwd
     if (!cwd) return decision
 
-    const definition = findExecuteTool(definitionsFor(agent))
+    const cwdText = String(cwd)
+    const definition = discoverRouterTool(agent, cwdText)
     if (!definition) return decision
 
-    const args = buildToolArguments(definition, config, String(cwd))
+    const args = buildToolArguments(definition, config, cwdText)
     const text = await callExecuteTool(definition, args, agent, signal, config.timeoutMs)
     if (!text) return decision
 
@@ -294,7 +430,7 @@ export async function apply(ctx) {
     }
     if (!isInjectable(parsed)) return decision
     // IDE 报的项目必须就是当前会话工作区；对不上就什么都不发
-    if (!projectMatches(parsed, String(cwd))) return decision
+    if (!projectMatches(parsed, cwdText)) return decision
 
     const state = stateOf(session.id)
     if (parsed.signature === state.lastSignature) return decision

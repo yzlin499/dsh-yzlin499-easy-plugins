@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict'
+import { join, resolve } from 'node:path'
 import test from 'node:test'
 
 import {
@@ -12,6 +13,9 @@ import {
   projectMatches,
   projectParamName,
   renderContextLine,
+  routerToolCandidates,
+  serverNamesFromConfigText,
+  workspaceServerNames,
 } from '../index.js'
 
 const userMessage = (kind = 'user') => ({ source: { kind } })
@@ -124,4 +128,57 @@ test('renderContextLine 有选区给起止行列', () => {
 test('renderContextLine 没有文件时返回空串（不注入）', () => {
   assert.equal(renderContextLine({ file: {}, caret: { line: 1, column: 1 } }), '')
   assert.equal(renderContextLine(null), '')
+})
+
+test('routerToolCandidates 生成裸名与 MCP 限定名，去重排序并过滤非法 server 名', () => {
+  assert.deepEqual(routerToolCandidates([]), ['execute_tool'])
+  assert.deepEqual(routerToolCandidates(['riderMcp', 'riderMcp', 'bad name', '', 42]), [
+    'execute_tool',
+    'mcp__riderMcp__execute_tool',
+  ])
+  assert.deepEqual(routerToolCandidates(['zeta', 'alpha']), [
+    'execute_tool',
+    'mcp__alpha__execute_tool',
+    'mcp__zeta__execute_tool',
+  ])
+  assert.deepEqual(routerToolCandidates(null), ['execute_tool'])
+})
+
+test('serverNamesFromConfigText 支持 mcpServers / opencode / Codex TOML 与 JSONC', () => {
+  assert.deepEqual(
+    serverNamesFromConfigText('.mcp.json', '{"mcpServers":{"rider":{"command":"npx"},"idea":{"url":"http://x"}}}'),
+    ['rider', 'idea'],
+  )
+  assert.deepEqual(
+    serverNamesFromConfigText('.cursor/mcp.json', '{\n // comment\n "mcpServers": {"cursor-ide": {"command":"x"}}\n}'),
+    ['cursor-ide'],
+  )
+  assert.deepEqual(
+    serverNamesFromConfigText('opencode.jsonc', '{"mcp":{"oc":{"type":"local","command":["x"]},"off":{"type":"local","enabled":false}}}'),
+    ['oc'],
+  )
+  assert.deepEqual(
+    serverNamesFromConfigText('.codex/config.toml', '[mcp_servers.codexIde]\ncommand = "x"\n[mcp_servers.codexIde.env]\nA = "b"\n[other]\nx=1\n'),
+    ['codexIde'],
+  )
+  assert.deepEqual(serverNamesFromConfigText('.mcp.json', '{bad json'), [])
+  assert.deepEqual(serverNamesFromConfigText('.mcp.json', '{"mcpServers":{"bad name":{},"ok":{}}}'), ['ok'])
+})
+
+test('workspaceServerNames 从 cwd 及上级目录收集配置里的 server 名（跳过 home）', () => {
+  const root = resolve('fake-workspace-root')
+  const sub = join(root, 'packages', 'demo')
+  const files = {
+    [join(sub, 'opencode.json')]: JSON.stringify({ mcp: { subSrv: { command: ['x'] } } }),
+    [join(root, '.mcp.json')]: JSON.stringify({ mcpServers: { rootSrv: { command: 'x' } } }),
+  }
+  const io = {
+    existsSync: (path) => Object.hasOwn(files, path),
+    readFileSync: (path) => files[path],
+    homedir: () => join(root, '..', 'elsewhere-home'),
+  }
+  assert.deepEqual(workspaceServerNames(sub, io).sort(), ['rootSrv', 'subSrv'])
+  // home 本身不作为项目级配置源（与 dsh-mcp-compat 一致）
+  assert.deepEqual(workspaceServerNames(sub, { ...io, homedir: () => root }).sort(), ['subSrv'])
+  assert.deepEqual(workspaceServerNames('', io), [])
 })
